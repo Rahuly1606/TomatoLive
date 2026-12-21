@@ -1,0 +1,62 @@
+package live.tomato.support;
+import live.tomato.common.Actor;
+import live.tomato.tracking.TrackingService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.util.*;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import com.fasterxml.jackson.databind.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+class SupportController {
+    record Question(@NotNull UUID order_id,@NotBlank @Size(max=1000) String question) {}
+    record Answer(String answer,String tool,boolean fallback) {}
+    private final TrackingService tracking;
+    private final ObjectMapper json;
+    private final String key,model;
+    private final HttpClient client;
+    private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
+    SupportController(TrackingService tracking,ObjectMapper json,HttpClient client,@Value("${OPENAI_API_KEY:}") String key,@Value("${OPENAI_MODEL:gpt-4.1-mini}") String model) {
+        this.tracking=tracking;this.json=json;this.client=client;this.key=key;this.model=model;
+    }
+    @PostMapping("/api/support/ask") Answer ask(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Question question) {
+        var facts=tracking.snapshot(Actor.from(jwt),question.order_id);
+        String tool=select(question.question);
+        String eta=facts.eta_minutes()==null?"The ETA is unavailable.":"The straight-line travel estimate including handling time is "+facts.eta_minutes()+" minutes.";
+        String answer=switch(tool) {
+            case "eta" -> eta;
+            case "payment" -> "The payment status is "+facts.payment_status()+".";
+            case "rider_status" -> facts.rider_id()==null?"A rider has not accepted this order.":
+                "A rider accepted this order. "+(facts.rider_online()==null?"Current availability is unavailable.":facts.rider_online()?"The rider is online.":"The rider is offline.");
+            case "rider_location" -> facts.rider_location()==null?"Current rider coordinates are unavailable.":
+                "The rider reported "+facts.rider_location().latitude()+", "+facts.rider_location().longitude()+" at "+facts.rider_location().timestamp()+".";
+            case "delay" -> facts.delay()+".";
+            default -> "The order is "+facts.status()+". "+facts.delay()+". "+eta;
+        };
+        org.slf4j.LoggerFactory.getLogger(getClass()).info("Support lookup tool={}",tool);
+        return new Answer(answer,tool,tool.equals("summary"));
+    }
+    private String select(String question) {
+        if(key.isBlank()) return "summary";
+        var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
+        var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description","Look up the current order's "+name,"parameters",schema,"strict",true)).toList();
+        try {
+            var payload=Map.of("model",model,"store",false,"input",question,"tools",tools,"tool_choice","required","parallel_tool_calls",false);
+            var request=HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/responses")).timeout(Duration.ofSeconds(6))
+                .header("Authorization","Bearer "+key).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+            if(response.statusCode()==200) for(var output:json.readTree(response.body()).path("output")) {
+                String name=output.path("name").asText();
+                if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return name;
+            }
+        } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch(java.io.IOException ignored) { /* Use the authorized local snapshot during provider outages. */ }
+        return "summary";
+    }
+}

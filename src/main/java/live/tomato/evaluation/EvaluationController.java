@@ -1,0 +1,73 @@
+package live.tomato.evaluation;
+import java.util.*;
+import java.time.Instant;
+import java.util.concurrent.ThreadLocalRandom;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import live.tomato.auth.*;
+import live.tomato.rider.Locations;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@ConditionalOnProperty(name="tomato.eval-enabled",havingValue="true")
+class EvaluationController {
+    record Center(@DecimalMin("-84") @DecimalMax("84") double lat,@DecimalMin("-179") @DecimalMax("179") double lng) {}
+    record Actors(@Min(0) @Max(100) int riders,@Min(0) @Max(20) int restaurants,@Min(0) @Max(100) int customers,
+        @Valid @NotNull Center near,@Min(1) @Max(10) int rider_capacity) {}
+    final AuthService auth;
+    final JdbcClient db;
+    final Locations locations;
+    EvaluationController(AuthService auth,JdbcClient db,Locations locations) { this.auth=auth;this.db=db;this.locations=locations; }
+    @PostMapping("/api/eval/actors") Map<String,Object> create(@Valid @RequestBody Actors input) {
+        Map<String,Object> result=new LinkedHashMap<>();
+        List<UUID> riders=new ArrayList<>();
+        for(var role:List.of(Account.Role.RESTAURANT,Account.Role.CUSTOMER,Account.Role.RIDER)) {
+            int count=switch(role) { case RESTAURANT->input.restaurants; case CUSTOMER->input.customers; default->input.riders; };
+            List<Map<String,Object>> actors=new ArrayList<>();
+            for(int i=0;i<count;i++) {
+                var account=auth.register(UUID.randomUUID()+"@example.invalid","Evaluation "+role,UUID.randomUUID().toString(),role);
+                var actor=new LinkedHashMap<String,Object>();
+                actor.put("id",account.id());actor.put("token",account.token());
+                if(role==Account.Role.RIDER) {
+                    actor.put("capacity",input.rider_capacity);
+                    db.sql("insert into riders(id,available,capacity) values(?,true,?)").params(account.id(),input.rider_capacity).update();
+                    riders.add(account.id());
+                }
+                if(role==Account.Role.RESTAURANT) {
+                    db.sql("insert into restaurants values(?,'Evaluation restaurant',?,?,true)").params(account.id(),input.near.lat,input.near.lng).update();
+                    UUID item=UUID.randomUUID();
+                    db.sql("insert into menu_items values(?,?,'Lunch',12000)").params(item,account.id()).update();
+                    actor.put("item_id",item);
+                }
+                actors.add(actor);
+            }
+            result.put(role.name().toLowerCase(Locale.ROOT)+"s",actors);
+        }
+        for(UUID rider:riders) locations.update(rider,new Locations.Ping(input.near.lat+offset(),input.near.lng+offset(),Instant.now()));
+        return result;
+    }
+    private double offset() { return ThreadLocalRandom.current().nextDouble(-0.015,0.015); }
+    record Report(@NotEmpty @Size(max=1000) List<@NotNull UUID> orders) {}
+    @PostMapping("/api/eval/report") Map<String,Object> report(@Valid @RequestBody Report report) {
+        return db.sql("""
+            with selected as (select * from assignments where order_id in (:ids)),
+            moments as (
+              select rider_id,assigned_at at,1 delta from selected
+              union all select rider_id,completed_at,-1 from selected where completed_at is not null
+            ), workload as (
+              select rider_id,sum(delta) over(partition by rider_id order by at,delta rows unbounded preceding) used from moments
+            )
+            select (select count(*) from workload w join riders r on r.id=w.rider_id where w.used>r.capacity) capacity_violations,
+            (select count(*)-count(distinct order_id) from selected) duplicate_assignments,
+            (select count(*) from offers where order_id in (:ids) and status='EXPIRED') expired_offers,
+            (select count(*) from offers where order_id in (:ids) and status='REJECTED') rejected_offers,
+            (select avg(extract(epoch from f.first_offer-h.at)) from
+                (select order_id,min(created_at) first_offer from offers where order_id in (:ids) group by order_id) f
+                join order_history h on h.order_id=f.order_id and h.status='READY') mean_dispatch_seconds,
+            (select avg(extract(epoch from s.assigned_at-h.at)) from selected s join order_history h on h.order_id=s.order_id and h.status='READY') mean_assignment_seconds,
+            (select count(*) from dispatch_attempts where order_id in (:ids) and reason='QUEUE_FAILURE') queue_processing_failures
+            """).param("ids",report.orders).query().singleRow();
+    }
+}

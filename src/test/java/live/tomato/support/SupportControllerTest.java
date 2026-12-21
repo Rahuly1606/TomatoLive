@@ -1,0 +1,51 @@
+package live.tomato.support;
+import java.net.http.*;
+import java.util.UUID;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import live.tomato.common.Actor;
+import live.tomato.tracking.TrackingService;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.server.ResponseStatusException;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
+
+class SupportControllerTest {
+    final HttpClient client=mock(HttpClient.class);
+    final TrackingService tracking=mock(TrackingService.class);
+    final SupportController support=new SupportController(tracking,new ObjectMapper(),client,"local-test","test-model");
+    final UUID customer=UUID.randomUUID(), order=UUID.randomUUID();
+    final Jwt jwt=Jwt.withTokenValue("test").header("alg","HS256").subject(customer.toString()).claim("scope","CUSTOMER").build();
+    final SupportController.Question question=new SupportController.Question(order,"How much time remains?");
+    void snapshot(Integer eta) {
+        when(tracking.snapshot(new Actor(customer,"CUSTOMER"),order)).thenReturn(
+            new TrackingService.Snapshot(order,"READY",null,null,null,eta,"SUCCEEDED","Awaiting assignment"));
+    }
+    @SuppressWarnings("unchecked")
+    void provider(int status,String body) throws Exception {
+        HttpResponse<String> response=mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(status);
+        when(response.body()).thenReturn(body);
+        when(client.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any())).thenReturn(response);
+    }
+    @Test void modelSelectsToolButCannotSupplyDeliveryFacts() throws Exception {
+        snapshot(12);
+        provider(200,"{\"output\":[{\"type\":\"function_call\",\"name\":\"eta\",\"arguments\":\"{}\"},{\"type\":\"message\",\"text\":\"999 minutes\"}]}");
+        var answer=support.ask(jwt,question);
+        assertThat(answer.tool()).isEqualTo("eta");
+        assertThat(answer.answer()).contains("12 minutes").doesNotContain("999");
+    }
+    @Test void outageUsesOnlyKnownFacts() throws Exception {
+        snapshot(null);
+        provider(503,"{}");
+        var answer=support.ask(jwt,question);
+        assertThat(answer.fallback()).isTrue();
+        assertThat(answer.answer()).contains("READY","ETA is unavailable");
+    }
+    @Test void inaccessibleOrderNeverReachesProvider() {
+        when(tracking.snapshot(new Actor(customer,"CUSTOMER"),order)).thenThrow(new ResponseStatusException(NOT_FOUND,"Unknown order"));
+        assertThatThrownBy(()->support.ask(jwt,question)).hasMessageContaining("404");
+        verifyNoInteractions(client);
+    }
+}

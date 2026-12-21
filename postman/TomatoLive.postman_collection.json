@@ -1,0 +1,226 @@
+{
+  "info": {
+    "name": "Tomato Live evaluation workflow",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create evaluation actors",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/eval/actors",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customers\": 1,\n  \"restaurants\": 1,\n  \"riders\": 3,\n  \"near\": {\n    \"lat\": 16.5062,\n    \"lng\": 80.648\n  },\n  \"rider_capacity\": 2\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const actors = pm.response.json();",
+              "for (const role of [\"customer\", \"restaurant\"]) {",
+              "    const actor = actors[role + \"s\"][0];",
+              "    pm.collectionVariables.set(role + \"_id\", actor.id);",
+              "    pm.collectionVariables.set(role + \"_token\", actor.token);",
+              "}",
+              "pm.collectionVariables.set(\"item_id\", actors.restaurants[0].item_id);",
+              "pm.collectionVariables.set(\"order_key\", pm.variables.replaceIn(\"{{$guid}}\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{order_key}}"
+          }
+        ],
+        "url": "{{base_url}}/api/orders",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"restaurant_id\": \"{{restaurant_id}}\",\n  \"items\": [\n    {\n      \"item_id\": \"{{item_id}}\",\n      \"quantity\": 1\n    }\n  ],\n  \"destination\": {\n    \"address\": \"Delivery entrance\",\n    \"latitude\": 16.51,\n    \"longitude\": 80.65\n  }\n}"
+        },
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{customer_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const order = pm.response.json();",
+              "pm.collectionVariables.set(\"order_id\", order.id);",
+              "pm.collectionVariables.set(\"total\", order.total);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Pay order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/payments/webhook",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": \"payment_{{order_id}}\",\n  \"type\": \"payment.succeeded\",\n  \"data\": {\n    \"order_id\": \"{{order_id}}\",\n    \"amount\": {{total}}\n  }\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const ts = String(Math.floor(Date.now() / 1000));",
+              "const encoder = new TextEncoder();",
+              "const key = await crypto.subtle.importKey(\"raw\", encoder.encode(pm.environment.get(\"webhook_secret\")), {name:\"HMAC\", hash:\"SHA-256\"}, false, [\"sign\"]);",
+              "const raw = pm.variables.replaceIn(pm.request.body.raw);",
+              "const sig = await crypto.subtle.sign(\"HMAC\", key, encoder.encode(ts + \".\" + raw));",
+              "const hex = Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2,\"0\")).join(\"\");",
+              "pm.request.headers.upsert({key:\"X-Signature\",value:\"t=\"+ts+\",v1=\"+hex});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ACCEPTED",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/orders/{{order_id}}/status",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"status\": \"ACCEPTED\"\n}"
+        },
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{restaurant_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "READY",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/orders/{{order_id}}/status",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"status\": \"READY\"\n}"
+        },
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{restaurant_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Get order",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/orders/{{order_id}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{customer_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Ask support",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/support/ask",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_id\": \"{{order_id}}\",\n  \"question\": \"Where is my order?\"\n}"
+        },
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{customer_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

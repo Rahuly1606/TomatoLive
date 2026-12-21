@@ -1,0 +1,1 @@
+create table admin_audit(id bigint generated always as identity primary key,actor uuid not null references accounts,target uuid not null references accounts,enabled boolean not null,at timestamptz not null default now());

@@ -1,0 +1,58 @@
+package live.tomato.restaurant;
+import java.util.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+import live.tomato.common.Actor;
+
+@RestController
+@RequestMapping("/api")
+public class CatalogController {
+    private final JdbcClient db;
+    CatalogController(JdbcClient db) { this.db=db; }
+    public record Place(@NotBlank @Size(max=500) String address,@NotNull @DecimalMin("-85") @DecimalMax("85") Double latitude,
+        @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude) {}
+    record Restaurant(@Valid @NotNull Place place,boolean available) {}
+    record Item(@NotBlank @Size(max=100) String name,@Min(1) @Max(10000000) long price) {}
+    @PutMapping("/restaurants/me") void restaurant(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Restaurant r) {
+        Actor a=Actor.from(jwt); a.require("RESTAURANT");
+        db.sql("""
+            insert into restaurants values(?,?,?,?,?) on conflict(id) do update set address=excluded.address,
+            latitude=excluded.latitude,longitude=excluded.longitude,available=excluded.available
+            """).params(a.id(),r.place.address,r.place.latitude,r.place.longitude,r.available).update();
+    }
+    @PostMapping("/restaurants/me/menu") UUID menuItem(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Item i) {
+        Actor a=Actor.from(jwt); a.require("RESTAURANT");
+        UUID id=UUID.randomUUID();
+        db.sql("insert into menu_items values(?,?,?,?)").params(id,a.id(),i.name,i.price).update();
+        return id;
+    }
+    @GetMapping("/restaurants") List<Map<String,Object>> restaurants(@RequestParam(defaultValue="0") int page) {
+        return db.sql("select r.*,a.name from restaurants r join accounts a using(id) where r.available and a.enabled order by r.id limit 100 offset ?")
+            .param(Math.max(0L,page)*100).query().listOfRows();
+    }
+    @GetMapping("/restaurants/{id}/menu") List<Map<String,Object>> menu(@PathVariable UUID id,@RequestParam(defaultValue="0") int page) {
+        return db.sql("select id,name,price from menu_items where restaurant_id=? order by id limit 100 offset ?").params(id,Math.max(0L,page)*100).query().listOfRows();
+    }
+    @PostMapping("/me/addresses") UUID address(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Place p) {
+        Actor a=Actor.from(jwt); a.require("CUSTOMER");
+        UUID id=UUID.randomUUID();
+        db.sql("insert into addresses values(?,?,?,?,?)").params(id,a.id(),p.address,p.latitude,p.longitude).update();
+        return id;
+    }
+    @PutMapping("/me/addresses/{id}") void updateAddress(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Place p) {
+        if(db.sql("update addresses set address=?,latitude=?,longitude=? where id=? and customer_id=?")
+            .params(p.address,p.latitude,p.longitude,id,Actor.from(jwt).id()).update()==0)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"Unknown address");
+    }
+    @GetMapping("/me/addresses") List<Map<String,Object>> addresses(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page) {
+        return db.sql("select id,address,latitude,longitude from addresses where customer_id=? order by id limit 100 offset ?")
+            .params(Actor.from(jwt).id(),Math.max(0L,page)*100).query().listOfRows();
+    }
+    @DeleteMapping("/me/addresses/{id}") void delete(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+        db.sql("delete from addresses where id=? and customer_id=?").params(id,Actor.from(jwt).id()).update();
+    }
+}

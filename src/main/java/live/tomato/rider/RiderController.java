@@ -1,0 +1,40 @@
+package live.tomato.rider;
+import java.util.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import live.tomato.common.Actor;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/riders/{id}")
+class RiderController {
+    record Availability(boolean available,@Min(1) @Max(10) int capacity) {}
+    final JdbcClient db;
+    final Locations locations;
+    RiderController(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
+    static void check(Jwt jwt,UUID id) { Actor a=Actor.from(jwt); a.require("RIDER"); a.self(id); }
+    @GetMapping("/availability") Map<String,Object> availability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+        check(jwt,id);
+        var state=new LinkedHashMap<>(db.sql("""
+            select available,capacity,active,capacity-active as remaining,
+            (select count(*) from assignments where rider_id=r.id and completed_at is not null) completed_deliveries
+            from riders r where id=?
+            """).param(id).query().listOfRows().stream().findFirst().orElse(Map.of("available",false,"active",0,"remaining",0)));
+        state.put("online",Boolean.TRUE.equals(state.get("available")) && locations.latest(id).isPresent());
+        return state;
+    }
+    @PutMapping("/availability") void available(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Availability body) {
+        check(jwt,id);
+        db.sql("insert into riders(id,available,capacity) values(?,?,?) on conflict(id) do update set available=excluded.available,capacity=excluded.capacity")
+            .params(id,body.available,body.capacity).update();
+    }
+    @PostMapping("/location") void ping(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Locations.Ping ping) {
+        check(jwt,id); locations.update(id,ping);
+    }
+    @GetMapping("/location") Optional<Locations.Ping> location(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+        check(jwt,id); return locations.latest(id);
+    }
+}

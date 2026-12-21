@@ -1,0 +1,68 @@
+package live.tomato.payment;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.time.Instant;
+import java.util.*;
+import java.util.regex.Pattern;
+import com.fasterxml.jackson.databind.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+public class WebhookService {
+    private static final Pattern SIGNATURE=Pattern.compile("t=([0-9]{1,12}),v1=([a-fA-F0-9]{64})");
+    private final byte[] secret;
+    private final long tolerance;
+    private final JdbcClient db;
+    private final ObjectMapper json;
+    WebhookService(@Value("${tomato.webhook-secret}") String secret,@Value("${WEBHOOK_TOLERANCE_SECONDS:300}") long tolerance,JdbcClient db,ObjectMapper json) {
+        if(secret.isBlank()) throw new IllegalArgumentException("Webhook secret is required");
+        this.secret=secret.getBytes(StandardCharsets.UTF_8);
+        this.tolerance=tolerance; this.db=db; this.json=json;
+    }
+    void verify(String signature,byte[] bytes,Instant now) {
+        var parts=SIGNATURE.matcher(signature);
+        if(!parts.matches() || Math.abs(now.getEpochSecond()-Long.parseLong(parts.group(1)))>tolerance)
+            throw new ResponseStatusException(UNAUTHORIZED,"Invalid webhook signature or timestamp");
+        try {
+            Mac mac=Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret,"HmacSHA256"));
+            mac.update((parts.group(1)+".").getBytes(StandardCharsets.US_ASCII));
+            if(!MessageDigest.isEqual(mac.doFinal(bytes),HexFormat.of().parseHex(parts.group(2))))
+                throw new ResponseStatusException(UNAUTHORIZED,"Invalid webhook signature");
+        } catch(GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
+    @Transactional
+    public void receive(String signature,byte[] bytes) {
+        verify(signature,bytes,Instant.now());
+        JsonNode event;
+        UUID order;
+        try {
+            event=json.readTree(bytes);
+            order=UUID.fromString(event.path("data").path("order_id").asText());
+        } catch(Exception e) { throw new ResponseStatusException(BAD_REQUEST,"Invalid payment event"); }
+        String id=event.path("id").asText(""),type=event.path("type").asText("");
+        var amount=event.path("data").path("amount");
+        if(id.isBlank() || id.length()>150 || !amount.isIntegralNumber() || !amount.canConvertToLong() ||
+            !Set.of("payment.succeeded","payment.failed").contains(type)) throw new ResponseStatusException(BAD_REQUEST,"Invalid payment data");
+        long total=db.sql("select total from orders where id=? for update").param(order).query(Long.class).optional()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
+        if(total!=amount.longValue()) throw new ResponseStatusException(CONFLICT,"Payment amount mismatch");
+        int inserted=db.sql("insert into webhook_events(id,order_id,payload) values(?,?,cast(? as jsonb)) on conflict do nothing")
+            .params(id,order,event.toString()).update();
+        if(inserted==0) {
+            if(!db.sql("select payload=cast(? as jsonb) from webhook_events where id=?").params(event.toString(),id).query(Boolean.class).single())
+                throw new ResponseStatusException(CONFLICT,"Event identifier reused");
+            return;
+        }
+        db.sql("update payments set status=?,event_id=? where order_id=? and status<>'SUCCEEDED'")
+            .params(type.equals("payment.succeeded")?"SUCCEEDED":"FAILED",id,order).update();
+        org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("type",type).log("Payment webhook processed");
+    }
+}

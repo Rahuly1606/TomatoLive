@@ -1,0 +1,52 @@
+package live.tomato.rider;
+import java.time.Instant;
+import java.util.*;
+import jakarta.validation.constraints.*;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+public class Locations {
+    public record Ping(@NotNull @DecimalMin("-85") @DecimalMax("85") Double latitude,
+        @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude,@NotNull Instant timestamp) {}
+    private static final String GEO="tomato:riders";
+    private static final DefaultRedisScript<Long> UPDATE=new DefaultRedisScript<>("""
+        local old=redis.call('HGET',KEYS[2],'time')
+        if old and tonumber(old)>=tonumber(ARGV[4]) then return 0 end
+        redis.call('GEOADD',KEYS[1],ARGV[2],ARGV[3],ARGV[1])
+        redis.call('HSET',KEYS[2],'latitude',ARGV[3],'longitude',ARGV[2],'time',ARGV[4])
+        redis.call('PEXPIREAT',KEYS[2],tonumber(ARGV[4])+60000)
+        return 1
+        """,Long.class);
+    private final StringRedisTemplate redis;
+    public Locations(StringRedisTemplate redis) { this.redis=redis; }
+    public void update(UUID rider,Ping ping) {
+        long now=System.currentTimeMillis();
+        if(ping.timestamp.isAfter(Instant.ofEpochMilli(now+1000)) || !ping.timestamp.isAfter(Instant.ofEpochMilli(now-60000)))
+            throw new ResponseStatusException(CONFLICT,"Location timestamp outside freshness window");
+        Long changed=redis.execute(UPDATE,List.of(GEO,"location:"+rider),rider.toString(),ping.longitude.toString(),ping.latitude.toString(),Long.toString(ping.timestamp.toEpochMilli()));
+        if(!Long.valueOf(1).equals(changed)) throw new ResponseStatusException(CONFLICT,"A newer location exists");
+    }
+    public Optional<Ping> latest(UUID rider) {
+        var data=redis.opsForHash().entries("location:"+rider);
+        if(data.isEmpty()) return Optional.empty();
+        return Optional.of(new Ping(Double.valueOf(data.get("latitude").toString()),Double.valueOf(data.get("longitude").toString()),
+            Instant.ofEpochMilli(Long.parseLong(data.get("time").toString()))));
+    }
+    private static final DefaultRedisScript<List> NEARBY=new DefaultRedisScript<>("""
+        local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',15,'km','ASC')
+        local fresh={}
+        for _,id in ipairs(ranked) do
+          if redis.call('EXISTS','location:'..id)==1 then table.insert(fresh,id)
+          else redis.call('ZREM',KEYS[1],id) end
+        end
+        return fresh
+        """,List.class);
+    public List<String> nearby(double lat,double lng) {
+        List<?> members=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat));
+        return members==null?List.of():members.stream().map(Object::toString).toList();
+    }
+}
