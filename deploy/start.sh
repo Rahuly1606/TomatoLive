@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
 export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
-export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
+export SERVER_PORT=8081 SERVER_ADDRESS=127.0.0.1 SERVER_FORWARD_HEADERS_STRATEGY=framework
 export DB_POOL_SIZE=6 DISPATCH_WORKERS=2
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"
 export RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 +A 4 +SDcpu 1 +SDio 1"
@@ -13,7 +13,16 @@ export RABBITMQ_LOGS=-
 export ERL_EPMD_ADDRESS=127.0.0.1
 export RABBITMQ_NODENAME=rabbit@localhost
 umask 077
-# Keep Render's localhost HTTP probes separate from private protocol listeners.
+# Give Render an HTTP listener before starting any private protocol listeners.
+sed "s/PUBLIC_PORT/${PORT:-10000}/;s|STARTED_FILE|$PWD/java-started|" /app/nginx.conf > nginx.conf
+nginx -e stderr -p "$PWD/" -c "$PWD/nginx.conf" -g 'daemon off;' &
+proxy_pid=$!
+for attempt in {1..50}; do
+    kill -0 "$proxy_pid"
+    if nc -z 127.0.0.1 "${PORT:-10000}"; then break; fi
+    sleep 0.1
+done
+nc -z 127.0.0.1 "${PORT:-10000}"
 private_ip=127.0.0.2
 redis_password=$(openssl rand -hex 32)
 broker_password=$(openssl rand -hex 32)
@@ -73,5 +82,11 @@ export REDIS_URL="redis://:$redis_password@$private_ip:6379"
 export RABBITMQ_URL="amqp://tomato:$broker_password@$private_ip:5672"
 /opt/java/openjdk/bin/java -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 \
     -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError -jar /app/app.jar &
+java_pid=$!
+until nc -z "$SERVER_ADDRESS" "$SERVER_PORT"; do
+    kill -0 "$java_pid"
+    sleep 1
+done
+touch java-started
 wait -n
 exit 1

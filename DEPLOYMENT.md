@@ -33,9 +33,9 @@ The [workflow](.github/workflows/availability.yml) checks Swagger and readiness 
 
 ## Free Render evaluation
 
-Use the Docker runtime with `deploy/Dockerfile`, the Free instance and the readiness path in [render.yaml](render.yaml). Only the Java HTTP service should receive web probes. Redis, AMQP and the optional temporary PostgreSQL instance listen on the container's private loopback address `127.0.0.2`. The startup script generates new Redis and RabbitMQ credentials on each start. No extra dashboard variables are required. Without `DATABASE_URL` the temporary database is discarded on redeploy.
+Use the Docker runtime with `deploy/Dockerfile`, the Free instance and the readiness path in [render.yaml](render.yaml). Nginx opens the public HTTP port first and forwards requests to Java on `127.0.0.1:8081`. Response buffering is disabled for live tracking. Redis, AMQP and the optional temporary PostgreSQL instance listen on the container's private loopback address `127.0.0.2`. The startup script generates new Redis and RabbitMQ credentials on each start. No extra dashboard variables are required. Without `DATABASE_URL` the temporary database is discarded on redeploy.
 
-While Java starts, Render may report that it has not yet found an HTTP port. Check for readiness before treating this as a failure. A fresh temporary broker can rebuild its message index at startup. Swagger and OpenAPI stay enabled for judging. Repeated HTTP protocol errors in the broker or Redis logs warrant checking where HTTP probes are directed.
+While Java starts, the proxy returns HTTP 503 until the Java listener opens. Only an HTTP 200 from the readiness path signals a healthy instance. Check for readiness before treating this as a failure. A fresh temporary broker can rebuild its message index at startup. Swagger and OpenAPI stay enabled for judging. Repeated HTTP protocol errors in the broker or Redis logs warrant checking where HTTP probes are directed.
 
 For persistent evaluation data, configure these variables together in Render's environment settings before deploying. Use a dedicated empty database on a verified free plan in a nearby region.
 

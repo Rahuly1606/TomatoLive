@@ -7,12 +7,13 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -Dmaven.test.skip=true packa
 FROM eclipse-temurin:21-jre-alpine AS jre
 FROM rabbitmq:4-alpine
 RUN apk upgrade --no-cache \
-    && apk add --no-cache postgresql17 postgresql17-client redis bash tini openssl \
+    && apk add --no-cache postgresql17 postgresql17-client redis bash tini openssl nginx \
     && mkdir -p /app /tmp/tomato \
     && chown rabbitmq:rabbitmq /tmp/tomato
 COPY --from=jre /opt/java/openjdk /opt/java/openjdk
 COPY --from=build /build/target/tomato-live-1.0.0.jar /app/app.jar
 COPY deploy/start.sh /app/start.sh
+COPY deploy/nginx.conf /app/nginx.conf
 RUN sed -i 's/\r$//' /app/start.sh
 USER rabbitmq
 WORKDIR /tmp/tomato
