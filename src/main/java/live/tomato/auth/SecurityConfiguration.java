@@ -44,6 +44,8 @@ class SecurityConfiguration {
         org.springframework.security.web.access.AccessDeniedHandler forbidden=(req,res,error)->writeError(json,req,res,403,"FORBIDDEN","Access denied");
         return http.csrf(c -> c.disable()).cors(org.springframework.security.config.Customizer.withDefaults()).sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(a -> a.dispatcherTypeMatchers(DispatcherType.ERROR,DispatcherType.ASYNC).permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.HEAD,"/").permitAll()
                 .requestMatchers("/docs","/swagger-ui/**","/v3/api-docs/**","/actuator/health/**").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/auth/register","/api/auth/login","/api/auth/refresh","/api/payments/webhook","/api/eval/actors").permitAll()
                 .requestMatchers("/api/admin/**","/actuator/metrics/**").hasAuthority("SCOPE_ADMIN").anyRequest().authenticated())

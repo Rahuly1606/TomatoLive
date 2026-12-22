@@ -39,6 +39,22 @@ class PlatformTest {
     @Autowired org.springframework.jdbc.core.simple.JdbcClient db;
     @Autowired org.springframework.security.oauth2.jwt.JwtEncoder encoder;
     @Autowired org.springframework.security.oauth2.jwt.JwtDecoder decoder;
+    @Test void homepageRedirectKeepsApiAuthentication() throws Exception {
+        var root=java.net.URI.create(http.getRootUri()+"/");
+        try(var client=java.net.http.HttpClient.newHttpClient()) {
+            for(String method:List.of("GET","HEAD")) {
+                var request=java.net.http.HttpRequest.newBuilder(root)
+                    .method(method,java.net.http.HttpRequest.BodyPublishers.noBody()).build();
+                var response=client.send(request,java.net.http.HttpResponse.BodyHandlers.discarding());
+                assertThat(response.statusCode()).isEqualTo(302);
+                assertThat(root.resolve(response.headers().firstValue("Location").orElseThrow())).isEqualTo(root.resolve("/docs"));
+            }
+        }
+        for(String path:List.of("/api/orders","/api/me","/api/admin/stats"))
+            assertThat(http.getForEntity(path,String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(http.postForEntity("/",null,String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
     @Test void evaluationActorsAndHttpAuthorization() {
         var actors=http.postForObject("/api/eval/actors",Map.of("riders",1,"customers",1,"restaurants",1,
             "rider_capacity",2,"near",Map.of("lat",12.0,"lng",77.0)),com.fasterxml.jackson.databind.JsonNode.class);

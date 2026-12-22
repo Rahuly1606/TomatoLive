@@ -10,6 +10,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 class ApiConfiguration implements org.springframework.web.servlet.config.annotation.WebMvcConfigurer {
     final JdbcClient db;
     ApiConfiguration(JdbcClient db) { this.db=db; }
+    @Override public void addViewControllers(org.springframework.web.servlet.config.annotation.ViewControllerRegistry registry) {
+        registry.addRedirectViewController("/", "/docs");
+    }
     @Bean java.net.http.HttpClient supportHttpClient() {
         return java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(3)).build();
     }
