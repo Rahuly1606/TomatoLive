@@ -1,4 +1,16 @@
-# System diagrams
+# Tomato Live architecture
+
+## Design trade-offs
+
+| Decision | Benefit | Cost or failure mode |
+|---|---|---|
+| One Spring Boot application with separate HTTP and RabbitMQ workers | A single build can run the entire lifecycle. An HTTP request never waits for rider selection. | The API, tracking and workers compete for CPU and database connections. Independent scaling would require separating these roles. |
+| PostgreSQL outbox and confirmed queue publish | READY and the dispatch intent commit together. A broker outage leaves work available for retry. | A crash after publication can produce a duplicate job. The worker locks the order and rechecks eligibility before issuing an offer. |
+| Redis GEO with expiring GPS, PostgreSQL for reservations | Proximity search stays fast. An assignment depends on a transactional capacity check at acceptance. | An old GEO member can remain after its GPS expires. Search filters stale locations. A Redis restart requires fresh pings. |
+| Customer SSE with two-second sampling | A reconnect can start from current authorized state without maintaining a replay log. | Cost grows with open connections. Brief intermediate changes may be missed. Distance-based ETA does not account for traffic. |
+| Single free Render container for evaluation | Judges can exercise the API without local infrastructure. | Cold starts, shared CPU and temporary data. Production needs persistent storage, independent resource budgets and a sustained load test. |
+
+The [README](README.md#load-test-results) records measured throughput and limitations. The [Flyway migrations](src/main/resources/db/migration) define the database constraints.
 
 ## Runtime
 

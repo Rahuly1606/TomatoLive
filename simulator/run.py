@@ -18,6 +18,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--url", default="http://127.0.0.1:8080")
+parser.add_argument("--keep-alive", action="store_true", help="Reuse HTTP connections on remote runs (requires urllib3)")
 parser.add_argument("--orders", type=int, default=200)
 parser.add_argument("--riders", type=int, default=100)
 parser.add_argument("--restaurants", type=int, default=10)
@@ -28,7 +29,10 @@ parser.add_argument("--endurance", action="store_true", help="Spread --orders ov
 parser.add_argument("--average-seconds", type=int, default=180)
 parser.add_argument("--peak-seconds", type=int, default=120)
 parser.add_argument("--peak-multiplier", type=float, default=5)
+parser.add_argument("--order-workers", type=int, default=12, help="Concurrent order workflows in paced stages")
 args = parser.parse_args()
+if not 1 <= args.order_workers <= 64:
+    parser.error("Order workers must be between 1 and 64")
 if args.endurance and os.name == "nt":
     import ctypes
     import atexit
@@ -54,6 +58,9 @@ if not secret:
 if not secret:
     raise SystemExit("Set PAYMENT_WEBHOOK_SECRET.")
 base = args.url.rstrip("/")
+if args.keep_alive:
+    import urllib3
+    http_pool = urllib3.PoolManager(maxsize=48)
 center = {"lat": 16.5062, "lng": 80.6480}
 if args.endurance:
     center = {"lat": 17.385, "lng": 78.4867}
@@ -83,6 +90,16 @@ def api(method, path, data=None, token=None, headers=None, timeout=30):
     if data is not None:
         headers["Content-Type"] = "application/json"
     raw = data if isinstance(data, bytes) else json.dumps(data).encode() if data is not None else None
+    if args.keep_alive:
+        response = http_pool.request(method, base + path, body=raw, headers=headers,
+                                     timeout=timeout, retries=False, redirect=False)
+        if response.status >= 300:
+            try:
+                reason = json.loads(response.data)["message"]
+            except (ValueError, TypeError, KeyError):
+                reason = response.reason
+            raise urllib.error.HTTPError(base + path, response.status, f"{method} {path}: {reason}", response.headers, None)
+        return json.loads(response.data) if response.data else None
     req = urllib.request.Request(base + path, raw, headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as response:
         content = response.read()
@@ -112,6 +129,9 @@ def location(rider):
     api("POST", f"/api/riders/{rider['id']}/location", point, rider["token"])
 
 def move():
+    # Actor creation already stores server-timestamped locations for every rider.
+    if stop.wait(5):
+        return
     with futures.ThreadPoolExecutor(12) as pool:
         while not stop.is_set():
             start = time.monotonic()
@@ -239,7 +259,7 @@ def paced_stage(label, seconds, rate):
     start = time.monotonic()
     end = start + seconds
     print(f"{label}: scheduling {count} orders over {seconds}s", flush=True)
-    with futures.ThreadPoolExecutor(12) as pool:
+    with futures.ThreadPoolExecutor(args.order_workers) as pool:
         tasks = []
         for i in range(count):
             due = start + i / rate
@@ -347,6 +367,8 @@ if args.daily_target is not None:
                   duplicate_acceptances_prevented=duplicate_prevented, sse_snapshots=sse_samples, errors=errors[:20],
                   passed=not errors and all(s["passed"] for s in stages))
     Path("reports").mkdir(exist_ok=True)
+    report["order_workers"] = args.order_workers
+    report["keep_alive"] = args.keep_alive
     path = Path("reports") / f"load-{args.daily_target}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(report, indent=2))
     print(path, flush=True)
