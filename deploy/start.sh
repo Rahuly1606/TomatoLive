@@ -13,24 +13,27 @@ export RABBITMQ_LOGS=-
 export ERL_EPMD_ADDRESS=127.0.0.1
 export RABBITMQ_NODENAME=rabbit@localhost
 umask 077
-# Use IPv6 loopback for private protocols when the container supports it.
+# Only start local listeners for dependencies without a managed URL.
 private_ip=127.0.0.2
-url_host=$private_ip
-if grep -q '^00000000000000000000000000000001 ' /proc/net/if_inet6 2>/dev/null; then
-    private_ip=::1
-    url_host='[::1]'
-fi
-echo "Private listeners on $private_ip"
-redis_password=$(openssl rand -hex 32)
-broker_password=$(openssl rand -hex 32)
-cat > redis.conf <<EOF
+ports=()
+if [[ -z "${REDIS_URL:-}" ]]; then
+    redis_password=$(openssl rand -hex 32)
+    cat > redis.conf <<EOF
 bind $private_ip
 protected-mode yes
 requirepass $redis_password
 save ""
 maxmemory 24mb
 EOF
-cat > rabbitmq.conf <<EOF
+    redis-server "$PWD/redis.conf" &
+    ports+=(6379)
+    export REDIS_URL="redis://:$redis_password@$private_ip:6379"
+else
+    echo 'Using external Redis'
+fi
+if [[ -z "${RABBITMQ_URL:-}" ]]; then
+    broker_password=$(openssl rand -hex 32)
+    cat > rabbitmq.conf <<EOF
 prometheus.tcp.ip = 127.0.0.1
 listeners.tcp.1 = $private_ip:5672
 default_user = tomato
@@ -41,7 +44,12 @@ vm_memory_high_watermark.absolute = 175MiB
 disk_free_limit.absolute = 100MB
 log.console.level = warning
 EOF
-ports=(6379 5672)
+    rabbitmq-server &
+    ports+=(5672)
+    export RABBITMQ_URL="amqp://tomato:$broker_password@$private_ip:5672"
+else
+    echo 'Using external RabbitMQ'
+fi
 if [[ -n "${GROQ_API_KEY:-}" ]]; then
     echo 'Support configured for Groq'
 elif [[ -n "${OPENAI_API_KEY:-}" ]]; then
@@ -51,7 +59,7 @@ else
 fi
 if [[ -z "${DATABASE_URL:-}" ]]; then
     echo 'Using temporary local PostgreSQL'
-    export DATABASE_URL="jdbc:postgresql://$url_host:5432/postgres"
+    export DATABASE_URL="jdbc:postgresql://$private_ip:5432/postgres"
     export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
     printf '%s\n' "$DB_PASSWORD" > dbpass
     initdb -D pg -U tomato --auth-local=trust --auth-host=scram-sha-256 --pwfile=dbpass --encoding=UTF8 --locale=C
@@ -66,8 +74,6 @@ else
     fi
     echo 'Using external PostgreSQL'
 fi
-redis-server "$PWD/redis.conf" &
-rabbitmq-server &
 for port in "${ports[@]}"; do
     for attempt in {1..100}; do
         if nc -z "$private_ip" "$port"; then break; fi
@@ -75,8 +81,6 @@ for port in "${ports[@]}"; do
     done
     nc -z "$private_ip" "$port" || exit 1
 done
-export REDIS_URL="redis://:$redis_password@$url_host:6379"
-export RABBITMQ_URL="amqp://tomato:$broker_password@$url_host:5672"
 /opt/java/openjdk/bin/java -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 \
     -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError -jar /app/app.jar &
 wait -n
