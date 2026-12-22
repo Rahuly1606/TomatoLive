@@ -59,6 +59,16 @@ class SupportController {
         }
         return "summary";
     }
+    private static String description(String name) {
+        return switch(name) {
+            case "rider_status" -> "Whether a rider accepted the delivery, is assigned or is online.";
+            case "rider_location" -> "Most recent rider coordinates and GPS time.";
+            case "payment" -> "Payment confirmation or payment failure.";
+            case "eta" -> "Arrival time or minutes remaining.";
+            case "delay" -> "Why the order is late or still awaiting assignment.";
+            default -> "General order progress, pickup and delivery stage. For rider acceptance use rider_status.";
+        };
+    }
     private Selection select(String question) {
         boolean groq=!groqKey.isBlank();
         if(!groq && key.isBlank()) return Selection.local("not_configured");
@@ -69,12 +79,12 @@ class SupportController {
             credential=credential.substring(1,credential.length()-1).strip();
         if(credential.isEmpty() || credential.chars().anyMatch(c->c<33 || c>126)) return Selection.local("invalid_configuration");
         var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
-        var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description","Look up the current order's "+name,"parameters",schema,"strict",true)).toList();
+        var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description",description(name),"parameters",schema,"strict",true)).toList();
         try {
             Object payload;
             if(groq) {
                 var functions=NAMES.stream().map(name->Map.of("type","function","function",
-                    Map.of("name",name,"description","Look up the current order's "+name,"parameters",Map.of("type","object","properties",Map.of())))).toList();
+                    Map.of("name",name,"description",description(name),"parameters",Map.of("type","object","properties",Map.of())))).toList();
                 payload=Map.of("model",groqModel.strip(),"messages",List.of(
                     Map.of("role","system","content","Call exactly one matching lookup tool with no arguments. Never answer directly."),
                     Map.of("role","user","content",question)),
