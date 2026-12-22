@@ -8,7 +8,7 @@ A customer orders lunch. Once payment succeeds and the restaurant marks the food
 
 **Start here.** Swagger is the interactive interface. Open it without a login, then [generate test logins](#test-logins) to call protected endpoints. For a complete delivery with simulated GPS and signed mock payment, [run the local demo](#local-demo).
 
-> The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Its database is temporary. After a restart, generate new actors and use their new IDs. Use synthetic data only. Payments never move money.
+> The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
 
 ## Feature status
 
@@ -19,7 +19,7 @@ A customer orders lunch. Once payment succeeds and the restaurant marks the food
 | Asynchronous dispatch | Verified live. The READY transaction writes an outbox record. A separate worker searches Redis GEO within 15 km, checks availability and capacity, and creates an offer. |
 | Rider decisions | Verified live. Accept, reject or let an offer expire. A second acceptance cannot create another assignment. |
 | Live tracking | Initial SSE snapshot verified live. Send fresh GPS every five seconds to see movement. ETA is distance-based and may be unavailable when GPS is stale. |
-| Support | Order-scoped answers with a local fallback. Check `tool` and `fallback` in the response to distinguish model selection from a local summary. |
+| Support | Check `provider`, `tool` and `fallback` to distinguish a model-selected lookup from a local answer. When fallback is active, `fallback_reason` identifies the failure category. |
 | Operations | Role-scoped history, notifications, admin endpoints and evaluation reports are implemented. No public admin credentials. |
 | 50,000 orders/day | [Short rate tests](#load-test-results) completed. Sustained live capacity over 24 hours remains unverified. |
 
@@ -176,7 +176,7 @@ Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stac
 
 ## Load test results
 
-50,000 orders in 24 hours averages **0.579 orders/s**. The five-times burst is a stress scenario at **2.894 orders/s**. The [Render report](docs/render-load.json) covers a warm instance on 22 December 2026 with 16 riders, 8 restaurants, 12 customers and 32 client workers. GPS updates run every five seconds and offer polling every three seconds.
+50,000 orders in 24 hours averages **0.579 orders/s**. The five-times burst is a stress scenario at **2.894 orders/s**. The [Render report](docs/render-load.json) covers a warm instance on 22 December 2026 with 16 riders, 8 restaurants, 12 customers and 32 client workers. GPS updates run every five seconds and offer polling every three seconds. Both Render benchmarks below predate the move to Neon PostgreSQL.
 
 | Render stage | Created in window | Delivered in window | Final deliveries | Extra time to finish | p95 create | Mean assignment |
 |---|---:|---:|---:|---:|---:|---:|

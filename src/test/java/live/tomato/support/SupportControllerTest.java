@@ -59,6 +59,14 @@ class SupportControllerTest {
         assertThat(answer.answer()).contains("SUCCEEDED");
         verifyNoInteractions(client);
     }
+    @Test void rejectedGroqCredentialGivesSafeFallback() throws Exception {
+        snapshot(12);
+        support.groqKey="test";
+        provider(401,"private error detail");
+        var result=support.ask(jwt,question);
+        assertThat(result.fallback_reason()).isEqualTo("authentication_failed");
+        assertThat(result.toString()).doesNotContain("private error detail");
+    }
     @Test void outageUsesOnlyKnownFacts() throws Exception {
         snapshot(null);
         provider(503,"{}");

@@ -16,7 +16,10 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 class SupportController {
     record Question(@NotNull UUID order_id,@NotBlank @Size(max=1000) String question) {}
-    record Answer(String answer,String tool,boolean fallback,String provider) {}
+    record Answer(String answer,String tool,boolean fallback,String provider,String fallback_reason) {}
+    private record Selection(String tool,String reason) {
+        static Selection local(String reason) { return new Selection("summary",reason); }
+    }
     private final TrackingService tracking;
     private final ObjectMapper json;
     private final String key,model;
@@ -30,9 +33,9 @@ class SupportController {
     }
     @PostMapping("/api/support/ask") Answer ask(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Question question) {
         var facts=tracking.snapshot(Actor.from(jwt),question.order_id);
-        String selected=select(question.question);
-        boolean fallback=selected.equals("summary");
-        String tool=fallback?localLookup(question.question):selected;
+        var selected=select(question.question);
+        boolean fallback=selected.reason()!=null;
+        String tool=fallback?localLookup(question.question):selected.tool();
         String eta=facts.eta_minutes()==null?"The ETA is unavailable.":"The straight-line travel estimate including handling time is "+facts.eta_minutes()+" minutes.";
         String answer=switch(tool) {
             case "eta" -> eta;
@@ -45,7 +48,7 @@ class SupportController {
             default -> "The order is "+facts.status()+". "+facts.delay()+". "+eta;
         };
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Support lookup tool={}",tool);
-        return new Answer(answer,tool,fallback,fallback?"local":groqKey.isBlank()?"openai":"groq");
+        return new Answer(answer,tool,fallback,fallback?"local":groqKey.isBlank()?"openai":"groq",selected.reason());
     }
     private static String localLookup(String question) {
         String q=question.toLowerCase(Locale.ROOT);
@@ -56,24 +59,32 @@ class SupportController {
         }
         return "summary";
     }
-    private String select(String question) {
+    private Selection select(String question) {
         boolean groq=!groqKey.isBlank();
-        if((!groq && key.isBlank()) || System.currentTimeMillis()<resumeAt.get()) return "summary";
+        if(!groq && key.isBlank()) return Selection.local("not_configured");
+        if(System.currentTimeMillis()<resumeAt.get()) return Selection.local("rate_limited");
+        String credential=(groq?groqKey:key).strip().replaceFirst("^Bearer\\s+","").strip();
+        if(credential.length()>1 && ((credential.startsWith("\"") && credential.endsWith("\"")) ||
+                (credential.startsWith("'") && credential.endsWith("'"))))
+            credential=credential.substring(1,credential.length()-1).strip();
+        if(credential.isEmpty() || credential.chars().anyMatch(c->c<33 || c>126)) return Selection.local("invalid_configuration");
         var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
         var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description","Look up the current order's "+name,"parameters",schema,"strict",true)).toList();
         try {
             Object payload;
             if(groq) {
                 var functions=NAMES.stream().map(name->Map.of("type","function","function",
-                    Map.of("name",name,"description","Look up the current order's "+name,"parameters",schema))).toList();
-                payload=Map.of("model",groqModel,"messages",List.of(Map.of("role","user","content",question)),
+                    Map.of("name",name,"description","Look up the current order's "+name,"parameters",Map.of("type","object","properties",Map.of())))).toList();
+                payload=Map.of("model",groqModel.strip(),"messages",List.of(
+                    Map.of("role","system","content","Call exactly one matching lookup tool with no arguments. Never answer directly."),
+                    Map.of("role","user","content",question)),
                     "tools",functions,"tool_choice","required","temperature",0);
             } else {
                 payload=Map.of("model",model,"store",false,"input",question,"tools",tools,"tool_choice","required","parallel_tool_calls",false);
             }
             var endpoint=groq?"https://api.groq.com/openai/v1/chat/completions":"https://api.openai.com/v1/responses";
             var request=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(6))
-                .header("Authorization","Bearer "+(groq?groqKey:key)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+                .header("Authorization","Bearer "+credential).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
             if(response.statusCode()==429) {
                 var error=json.readTree(response.body()).path("error");
@@ -87,24 +98,29 @@ class SupportController {
                 resumeAt.accumulateAndGet(System.currentTimeMillis()+seconds*1000,Math::max);
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("Support provider {}. Pausing calls for {} seconds",
                     exhausted?"quota exhausted":"rate limited",seconds);
-                return "summary";
+                return Selection.local("rate_limited");
             }
             if(response.statusCode()!=200) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("Support provider returned HTTP {}",response.statusCode());
-                return "summary";
+                return Selection.local(switch(response.statusCode()) {
+                    case 401 -> "authentication_failed";
+                    case 403 -> "access_denied";
+                    case 400,404,422 -> "request_rejected";
+                    default -> "provider_unavailable";
+                });
             }
             var result=json.readTree(response.body());
             if(groq) {
                 var call=result.at("/choices/0/message/tool_calls/0");
                 var name=call.at("/function/name").asText();
-                return "function".equals(call.path("type").asText()) && NAMES.contains(name)?name:"summary";
+                return "function".equals(call.path("type").asText()) && NAMES.contains(name)?new Selection(name,null):Selection.local("no_valid_tool");
             }
             for(var output:result.path("output")) {
                 String name=output.path("name").asText();
-                if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return name;
+                if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return new Selection(name,null);
             }
         } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
-        catch(java.io.IOException ignored) { /* Use the authorized local snapshot during provider outages. */ }
-        return "summary";
+        catch(java.io.IOException ignored) { return Selection.local("provider_unavailable"); }
+        return Selection.local("no_valid_tool");
     }
 }
