@@ -22,7 +22,16 @@ public class Locations {
         return 1
         """,Long.class);
     private final StringRedisTemplate redis;
-    public Locations(StringRedisTemplate redis) { this.redis=redis; }
+    private final double radiusKm;
+    public Locations(StringRedisTemplate redis) { this(redis,15); }
+    @org.springframework.beans.factory.annotation.Autowired
+    public Locations(StringRedisTemplate redis,
+                     @org.springframework.beans.factory.annotation.Value("${DISPATCH_RADIUS_KM:15}") double radiusKm) {
+        if (!Double.isFinite(radiusKm) || radiusKm <= 0)
+            throw new IllegalArgumentException("DISPATCH_RADIUS_KM must be finite and positive");
+        this.redis=redis;
+        this.radiusKm=radiusKm;
+    }
     public void update(UUID rider,Ping ping) {
         long now=System.currentTimeMillis();
         if(ping.timestamp.isAfter(Instant.ofEpochMilli(now+1000)) || !ping.timestamp.isAfter(Instant.ofEpochMilli(now-60000)))
@@ -37,7 +46,7 @@ public class Locations {
             Instant.ofEpochMilli(Long.parseLong(data.get("time").toString()))));
     }
     private static final DefaultRedisScript<List> NEARBY=new DefaultRedisScript<>("""
-        local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',15,'km','ASC')
+        local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',ARGV[3],'km','ASC')
         local fresh={}
         for _,id in ipairs(ranked) do
           if redis.call('EXISTS','location:'..id)==1 then table.insert(fresh,id)
@@ -46,7 +55,7 @@ public class Locations {
         return fresh
         """,List.class);
     public List<String> nearby(double lat,double lng) {
-        List<?> members=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat));
+        List<?> members=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm));
         return members==null?List.of():members.stream().map(Object::toString).toList();
     }
 }

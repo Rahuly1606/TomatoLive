@@ -120,7 +120,7 @@ if args.endurance:
 lock = threading.Lock()
 stop = threading.Event()
 placed, paid, ready, assigned, delivered = {}, set(), {}, {}, set()
-offer_seen, ignored, rejected = {}, set(), set()
+offer_seen, ignored, rejected = {}, set(), set()  # type: tuple[dict[str, float], set[str], set[str]]
 errors, dispatch_times, assignment_times = [], [], []
 duplicate_prevented = 0
 sse_samples = 0
@@ -362,7 +362,7 @@ def verify_tracking():
                     break
     assert {"snapshot", "movement", "eta_updated", "delivery_completed"} <= seen
 
-timing = {}
+timing = {}  # type: dict[str, dict[str, float]]
 if args.verify_tracking:
     verify_tracking()
     raise SystemExit(0)

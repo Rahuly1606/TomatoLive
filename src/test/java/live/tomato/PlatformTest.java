@@ -223,6 +223,68 @@ class PlatformTest {
         assertThat(http.exchange("/api/auth/logout",HttpMethod.POST,new HttpEntity<>(headers),String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(http.exchange("/api/me",HttpMethod.GET,new HttpEntity<>(headers),String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
+    @Test void concurrentPaymentReplayAndDelayedFailure() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Test',10,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,customer);
+        db.sql("update orders set status='PLACED' where id=?").param(order).update();
+        db.sql("insert into payments(order_id,status) values(?,'PENDING')").param(order).update();
+        String eventId=UUID.randomUUID().toString();
+        String event="""
+            {"id":"%s","type":"payment.succeeded","data":{"order_id":"%s","amount":105}}
+            """.formatted(eventId,order);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        String signed=signature(event);
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var requests=java.util.stream.IntStream.range(0,2).mapToObj(i -> pool.submit(() -> {
+                start.await();
+                payments.receive(signed,event.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                return true;
+            })).toList();
+            start.countDown();
+            for(var request:requests) request.get(15,java.util.concurrent.TimeUnit.SECONDS);
+        }
+        assertThat(db.sql("select count(*) from webhook_events where order_id=?").param(order).query(Integer.class).single()).isOne();
+        String delayed=event.replace(eventId,UUID.randomUUID().toString()).replace("payment.succeeded","payment.failed");
+        payments.receive(signature(delayed),delayed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(db.sql("select event_id from payments where order_id=? and status='SUCCEEDED'")
+            .param(order).query(String.class).single()).isEqualTo(eventId);
+    }
+
+    @Test void dispatchRadiusFiltersFreshRiders(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        UUID rider=fixtureRider(true,55.02);
+        var local=new live.tomato.rider.Locations(cache,1);
+        assertThat(locations.nearby(55,40)).contains(rider.toString());
+        assertThat(local.nearby(55,40)).doesNotContain(rider.toString());
+        assertThat(local.nearby(55.02,40)).contains(rider.toString());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new live.tomato.rider.Locations(cache,0))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void duplicateWorkersAndOfflineAcceptance(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Test',-50,40,true)").param(shop).update();
+        UUID rider=fixtureRider(true,-50), order=fixtureReady(shop,customer);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var workers=java.util.stream.IntStream.range(0,2).mapToObj(i -> pool.submit(() -> {
+                start.await();
+                dispatch.search(order);
+                return true;
+            })).toList();
+            start.countDown();
+            for(var worker:workers) worker.get(15,java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var offers=dispatch.pending(rider);
+        assertThat(offers).hasSize(1);
+        UUID offer=(UUID)offers.getFirst().get("offer_id");
+        cache.delete("location:"+rider);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> dispatch.decide(rider,offer,true))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class).hasMessageContaining("409");
+        assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from assignments where order_id=?").param(order).query(Integer.class).single()).isZero();
+    }
+
     @Test void locationFreshnessUsesDeviceTimeAndRedisExpiry() {
         UUID id=UUID.randomUUID();
         var now=java.time.Instant.now();
