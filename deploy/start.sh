@@ -13,8 +13,14 @@ export RABBITMQ_LOGS=-
 export ERL_EPMD_ADDRESS=127.0.0.1
 export RABBITMQ_NODENAME=rabbit@localhost
 umask 077
-# Keep Render's localhost HTTP probes separate from private protocol listeners.
+# Use IPv6 loopback for private protocols when the container supports it.
 private_ip=127.0.0.2
+url_host=$private_ip
+if grep -q '^00000000000000000000000000000001 ' /proc/net/if_inet6 2>/dev/null; then
+    private_ip=::1
+    url_host='[::1]'
+fi
+echo "Private listeners on $private_ip"
 redis_password=$(openssl rand -hex 32)
 broker_password=$(openssl rand -hex 32)
 cat > redis.conf <<EOF
@@ -45,7 +51,7 @@ else
 fi
 if [[ -z "${DATABASE_URL:-}" ]]; then
     echo 'Using temporary local PostgreSQL'
-    export DATABASE_URL="jdbc:postgresql://$private_ip:5432/postgres"
+    export DATABASE_URL="jdbc:postgresql://$url_host:5432/postgres"
     export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
     printf '%s\n' "$DB_PASSWORD" > dbpass
     initdb -D pg -U tomato --auth-local=trust --auth-host=scram-sha-256 --pwfile=dbpass --encoding=UTF8 --locale=C
@@ -69,8 +75,8 @@ for port in "${ports[@]}"; do
     done
     nc -z "$private_ip" "$port" || exit 1
 done
-export REDIS_URL="redis://:$redis_password@$private_ip:6379"
-export RABBITMQ_URL="amqp://tomato:$broker_password@$private_ip:5672"
+export REDIS_URL="redis://:$redis_password@$url_host:6379"
+export RABBITMQ_URL="amqp://tomato:$broker_password@$url_host:5672"
 /opt/java/openjdk/bin/java -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 \
     -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError -jar /app/app.jar &
 wait -n

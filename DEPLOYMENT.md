@@ -33,7 +33,7 @@ The [workflow](.github/workflows/availability.yml) checks Swagger and readiness 
 
 ## Free Render evaluation
 
-Use the Docker runtime with `deploy/Dockerfile`, the Free instance and the readiness path in [render.yaml](render.yaml). Redis, AMQP and the optional temporary PostgreSQL instance listen on the container's private loopback address `127.0.0.2`. The startup script generates new Redis and RabbitMQ credentials on each start. No extra dashboard variables are required. Without `DATABASE_URL` the temporary database is discarded on redeploy.
+Use the Docker runtime with `deploy/Dockerfile`, the Free instance and the readiness path in [render.yaml](render.yaml). Redis, AMQP and the optional temporary PostgreSQL instance listen on the container's IPv6 loopback address `::1` (falling back to `127.0.0.2` on IPv4-only hosts). The startup script generates new Redis and RabbitMQ credentials on each start. No extra dashboard variables are required. Without `DATABASE_URL` the temporary database is discarded on redeploy.
 
 While Java starts, Render may report that it has not yet found an HTTP port. Check for readiness before treating this as a failure. A fresh temporary broker can rebuild its message index at startup. Swagger and OpenAPI stay enabled for judging. During Render port discovery, local HTTP checks can reach the private listeners. RabbitMQ rejects `HEAD / H` as an invalid AMQP header and Redis may report `Possible SECURITY ATTACK` when it rejects HTTP headers. Check the source address and timing. If these continue after startup, come from outside loopback, or coincide with failed orders, investigate the traffic and broker connectivity. Keep these warnings enabled.
 
