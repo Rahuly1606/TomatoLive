@@ -6,7 +6,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -Dmaven.test.skip=true packa
 
 FROM eclipse-temurin:21-jre-alpine AS jre
 FROM rabbitmq:4-alpine
-RUN apk upgrade --no-cache busybox busybox-binsh ssl_client \
+RUN apk upgrade --no-cache \
     && apk add --no-cache postgresql17 postgresql17-client redis bash tini openssl \
     && mkdir -p /app /tmp/tomato \
     && chown rabbitmq:rabbitmq /tmp/tomato
