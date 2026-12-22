@@ -6,7 +6,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
-import com.fasterxml.jackson.databind.*;
+import tools.jackson.databind.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;

@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class OrderService {
@@ -31,7 +31,7 @@ public class OrderService {
         if(inserted==0) {
             return db.sql("""
                 select o.id,'PLACED' as status,o.total from orders o join order_keys k on k.order_id=o.id
-                where k.customer_id=? and k.request_key=? and k.payload=?
+                where k.customer_id=? and k.request_key=? and cast(k.payload as jsonb)=cast(? as jsonb)
                 """).params(a.id(),key,payload).query(Created.class).optional()
                 .orElseThrow(()->new ResponseStatusException(CONFLICT,"Key already used with different order data"));
         }

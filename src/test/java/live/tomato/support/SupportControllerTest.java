@@ -1,7 +1,7 @@
 package live.tomato.support;
 import java.net.http.*;
 import java.util.UUID;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import live.tomato.common.Actor;
 import live.tomato.tracking.TrackingService;
 import org.junit.jupiter.api.Test;
@@ -66,6 +66,13 @@ class SupportControllerTest {
         var result=support.ask(jwt,question);
         assertThat(result.fallback_reason()).isEqualTo("authentication_failed");
         assertThat(result.toString()).doesNotContain("private error detail");
+    }
+    @Test void invalidProviderJsonFallsBackToAuthorizedFacts() throws Exception {
+        snapshot(null);
+        provider(200,"not json");
+        var answer=support.ask(jwt,question);
+        assertThat(answer.fallback()).isTrue();
+        assertThat(answer.answer()).contains("READY","ETA is unavailable");
     }
     @Test void outageUsesOnlyKnownFacts() throws Exception {
         snapshot(null);

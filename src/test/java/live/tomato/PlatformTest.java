@@ -3,7 +3,7 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.http.*;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -12,6 +12,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 @Testcontainers
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PlatformTest {
@@ -57,7 +58,7 @@ class PlatformTest {
 
     @Test void evaluationActorsAndHttpAuthorization() {
         var actors=http.postForObject("/api/eval/actors",Map.of("riders",1,"customers",1,"restaurants",1,
-            "rider_capacity",2,"near",Map.of("lat",12.0,"lng",77.0)),com.fasterxml.jackson.databind.JsonNode.class);
+            "rider_capacity",2,"near",Map.of("lat",12.0,"lng",77.0)),tools.jackson.databind.JsonNode.class);
         var rider=actors.path("riders").get(0);
         var headers=new HttpHeaders();
         headers.setBearerAuth(rider.path("token").asText());
@@ -317,6 +318,10 @@ class PlatformTest {
             start.countDown();
             var first=requests.getFirst().get();
             for(var request:requests) assertThat(request.get()).isEqualTo(first);
+            // A serializer upgrade may reorder the fields of an existing order key.
+            db.sql("update order_keys set payload=jsonb_pretty(payload::jsonb) where customer_id=?")
+                .param(customer).update();
+            assertThat(orders.create(actor,"shared-key",order)).isEqualTo(first);
         }
         assertThat(db.sql("select count(*) from orders where customer_id=?").param(customer).query(Long.class).single()).isEqualTo(1);
     }

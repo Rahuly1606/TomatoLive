@@ -7,7 +7,7 @@ import java.util.*;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
-import com.fasterxml.jackson.databind.*;
+import tools.jackson.databind.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -130,7 +130,9 @@ class SupportController {
                 if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return new Selection(name,null);
             }
         } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
-        catch(java.io.IOException ignored) { return Selection.local("provider_unavailable"); }
+        catch(java.io.IOException | tools.jackson.core.JacksonException ignored) {
+            return Selection.local("provider_unavailable");
+        }
         return Selection.local("no_valid_tool");
     }
 }

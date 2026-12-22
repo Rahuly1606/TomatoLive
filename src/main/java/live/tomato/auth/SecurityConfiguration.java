@@ -36,7 +36,7 @@ class SecurityConfiguration {
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer("tomato-live"),active));
         return decoder;
     }
-    @Bean SecurityFilterChain security(HttpSecurity http,com.fasterxml.jackson.databind.ObjectMapper json) throws Exception {
+    @Bean SecurityFilterChain security(HttpSecurity http,tools.jackson.databind.ObjectMapper json) throws Exception {
         org.springframework.security.web.AuthenticationEntryPoint unauthorized=(req,res,error)->{
             res.setHeader("WWW-Authenticate","Bearer");
             writeError(json,req,res,401,"UNAUTHORIZED","Valid bearer token required");
@@ -52,7 +52,7 @@ class SecurityConfiguration {
             .exceptionHandling(e->e.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
             .oauth2ResourceServer(r -> r.jwt(j -> {}).authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden)).build();
     }
-    private static void writeError(com.fasterxml.jackson.databind.ObjectMapper json,jakarta.servlet.http.HttpServletRequest req,
+    private static void writeError(tools.jackson.databind.ObjectMapper json,jakarta.servlet.http.HttpServletRequest req,
         jakarta.servlet.http.HttpServletResponse res,int status,String code,String message) throws java.io.IOException {
         res.setStatus(status);res.setContentType("application/json");
         json.writeValue(res.getOutputStream(),Map.of("timestamp",java.time.Instant.now(),"status",status,"error",code,"message",message,"path",req.getRequestURI()));
