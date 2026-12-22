@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tomatolive-rahuly1606
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/Dockerfile
+    healthCheckPath: /actuator/health/readiness
+    envVars:
+      - key: EVAL_ENABLED
+        value: "true"
+      - key: DB_PASSWORD
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false
+
