@@ -18,6 +18,7 @@ export DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/postgres
 export REDIS_URL=redis://127.0.0.1:6379
 umask 077
 cat > rabbitmq.conf <<'EOF'
+prometheus.tcp.ip = 127.0.0.1
 listeners.tcp.1 = 127.0.0.1:5672
 distribution.listener.interface = 127.0.0.1
 vm_memory_high_watermark.absolute = 175MiB
