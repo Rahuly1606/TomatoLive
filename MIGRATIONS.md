@@ -9,6 +9,7 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 | [V3](src/main/resources/db/migration/V3__operations.sql) | Durable admin enablement audit |
 | [V4](src/main/resources/db/migration/V4__dispatch_retries.sql) | Unique scheduled retry per order and terminal queue failure archive |
 | [V5](src/main/resources/db/migration/V5__contact_details.sql) | Optional customer contact phone number |
+| [V6](src/main/resources/db/migration/V6__dispatch_routes.sql) | Optional route IDs and unique stop positions, indexes for unpaired assignments and ready orders, surge flag on dispatch attempts |
 
 A deferred order foreign key allows the idempotency key to be claimed before the order is inserted. Both commit together. Concurrent duplicates wait on the primary key. A partial unique index enforces a single pending offer per order. A permanent order/rider pair prevents repeat offers. The assignment primary key prevents a second assignment for the same order. Rider capacity is checked on a conditional update and by a database constraint. Status transitions lock the order row before changing assignment or capacity state.
 

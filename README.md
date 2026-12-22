@@ -31,6 +31,8 @@ Use one server throughout a scenario. A local token or order ID belongs to the l
 | Mock payments | Verified live. Invalid signatures, incorrect totals, failed payments, retries and duplicate events tested. Signing requires the evaluation secret from the brief or your own local secret. |
 | Asynchronous dispatch | Verified live. The READY transaction writes an outbox record. A separate worker searches Redis GEO within 15 km, checks availability and capacity, and creates an offer. |
 | Rider decisions | Verified live. Accept, reject or let an offer expire. A second acceptance cannot create another assignment. |
+| Two-order routes | Accept two compatible orders before pickup. [Check the suggested stops](#verify-batching-and-surge). |
+| Surge-aware dispatch | Local demand controls retry timing and breaks distance ties. Admins can inspect the surge flag on dispatch attempts. |
 | Live tracking | Initial SSE snapshot verified live. Send fresh GPS every five seconds to see movement. ETA is distance-based and may be unavailable when GPS is stale. |
 | Support | Check `provider`, `tool` and `fallback` to distinguish a model-selected lookup from a local answer. When fallback is active, `fallback_reason` identifies the failure category. |
 | Operations | Role-scoped history, notifications, admin endpoints and evaluation reports are implemented. No public admin credentials. |
@@ -150,6 +152,7 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /payments/webhook | POST signed raw JSON |
 | /riders/{id}/availability, /riders/{id}/location | PUT availability and capacity, POST/GET current location |
 | /riders/{id}/offers, /riders/{id}/offers/{offerId}/accept or /reject | GET pending offers, POST decision |
+| /riders/{id}/route | GET remaining stops in each paired route for the signed-in rider |
 | /orders/{id}/track | GET authenticated SSE stream |
 | /support/ask | POST customer question and order_id |
 | /notifications, /notifications/{id}/read | GET inbox, POST read acknowledgement |
@@ -158,6 +161,14 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /eval/actors, /eval/report | POST evaluation-only actor batch or aggregate order report |
 
 Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
+
+## Verify batching and surge
+
+Use an isolated test area with one available rider of capacity two. Create two paid orders from the same restaurant, with destinations 500 m and 1 km north of pickup. Mark both ready and accept each offer before picking either up.
+
+Call `GET /api/riders/{id}/route` with that rider's token. The two rows share a `route_id`. Follow `drop_sequence` 1 then 2. The closer stop comes first, even if its offer arrived second. Complete each order separately. Delivered stops disappear, and a rider with no paired stops gets `[]`. The suggestion uses straight-line distances, not traffic or road routing. It never blocks an ordinary pickup or delivery.
+
+For a surge example, start with one rider of capacity one and three ready orders at the same restaurant. Leave the first offer pending. As an admin, check `GET /api/admin/attempts` for a search with `surge: true` on the waiting orders. The [dispatch rules](ARCHITECTURE.md#dispatch) explain when the flag changes.
 
 ## Tracking and support
 

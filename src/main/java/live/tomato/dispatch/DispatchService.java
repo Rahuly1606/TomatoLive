@@ -1,6 +1,7 @@
 package live.tomato.dispatch;
 import java.util.*;
 import live.tomato.rider.Locations;
+import static live.tomato.tracking.TrackingService.distance;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,33 +23,60 @@ public class DispatchService {
             .params(order,seconds).update();
     }
     private void attempt(UUID order,String reason) {
-        db.sql("insert into dispatch_attempts(order_id,reason) values(?,?)").params(order,reason).update();
+        attempt(order,reason,false);
+    }
+    private void attempt(UUID order,String reason,boolean surge) {
+        db.sql("insert into dispatch_attempts(order_id,reason,surge) values(?,?,?)").params(order,reason,surge).update();
         org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("result",reason).log("Dispatch attempt");
     }
     @Transactional
     public void search(UUID order) {
-        var o=db.sql("select status,pickup_lat,pickup_lng from orders where id=? for update").param(order).query().singleRow();
+        var o=db.sql("select status,restaurant_id,pickup_lat,pickup_lng from orders where id=? for update").param(order).query().singleRow();
         if(!"READY".equals(o.get("status")) || db.sql("""
             select exists(select 1 from assignments where order_id=? union all select 1 from offers where order_id=? and status='PENDING')
             """).params(order,order).query(Boolean.class).single()) return;
-        var ranked=locations.nearby((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
-        var selected=db.sql("""
-                select r.id from unnest(string_to_array(?,',')::uuid[]) with ordinality as candidate(id,rank)
-                join riders r on r.id=candidate.id join accounts a on a.id=r.id where r.available and a.enabled and r.active<r.capacity
-                and not exists(select 1 from offers where order_id=? and rider_id=r.id)
-                and (select count(*) from offers pending where pending.rider_id=r.id and pending.status='PENDING'
-                    and pending.expires_at>clock_timestamp())<r.capacity-r.active
-                order by candidate.rank limit 1 for update of r skip locked
-                """).params(String.join(",",ranked),order).query(UUID.class).optional();
-        if(selected.isPresent() && locations.latest(selected.get()).isPresent()) {
-            UUID rider=selected.get();
+        var ranked=locations.candidates((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
+        // Demand is restaurant-local. A pending offer already consumes a potential slot.
+        var selection=db.sql("""
+                with supply as materialized (
+                    select r.id,c.distance,c.rank,r.capacity-r.active-(
+                        select count(*) from offers f where f.rider_id=r.id and f.status='PENDING'
+                        and f.expires_at>statement_timestamp()) slots
+                    from unnest(string_to_array(?,',')::uuid[],string_to_array(?,',')::float8[])
+                        with ordinality as c(id,distance,rank)
+                    join riders r on r.id=c.id join accounts a on a.id=r.id
+                    where r.available and a.enabled and r.active<r.capacity
+                ), pressure as (
+                    select count(*)>greatest(1,coalesce((select sum(slots) from supply where slots>0),0)) surge
+                    from orders o where o.restaurant_id=? and o.status='READY'
+                    and not exists(select 1 from assignments a where a.order_id=o.id)
+                    and not exists(select 1 from offers f where f.order_id=o.id and f.status='PENDING')
+                    and not exists(select 1 from failed_dispatch_jobs j where j.order_id=o.id)
+                )
+                select p.surge,(
+                    select r.id from supply s join riders r on r.id=s.id
+                    where s.slots>0 and r.available and r.active<r.capacity
+                    and not exists(select 1 from offers where order_id=? and rider_id=r.id)
+                    order by s.distance, case when p.surge then s.slots end desc,s.rank
+                    limit 1 for update of r skip locked
+                ) rider from pressure p
+                """).params(String.join(",",ranked.stream().map(Locations.Candidate::id).toList()),
+                    String.join(",",ranked.stream().map(Locations.Candidate::distanceKm).toList()),
+                    o.get("restaurant_id"),order).query().singleRow();
+        UUID rider=(UUID)selection.get("rider");
+        boolean surge=(boolean)selection.get("surge");
+        // Recheck after acquiring the rider lock in case another search just committed.
+        if(rider!=null && locations.latest(rider).isPresent() && db.sql("""
+            select active+(select count(*) from offers where rider_id=? and status='PENDING'
+                and expires_at>clock_timestamp())<capacity from riders where id=?
+            """).params(rider,rider).query(Boolean.class).single()) {
             db.sql("insert into offers(id,order_id,rider_id,status) values(?,?,?,'PENDING')").params(UUID.randomUUID(),order,rider).update();
             db.sql("insert into notifications(user_id,order_id,kind) values(?,?,'NEW_OFFER')").params(rider,order).update();
-            attempt(order,"OFFERED");
+            attempt(order,"OFFERED",surge);
             return;
         }
-        attempt(order,"NO_ELIGIBLE_RIDER");
-        retry(order,15);
+        attempt(order,"NO_ELIGIBLE_RIDER",surge);
+        retry(order,surge?3:15);
     }
     @Transactional
     public void decide(UUID rider,UUID offer,boolean accept) {
@@ -65,9 +93,39 @@ public class DispatchService {
             .params(accept?"ACCEPTED":"REJECTED",offer).update()!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
         if(accept) {
             db.sql("insert into assignments(order_id,rider_id) values(?,?)").params(order,rider).update();
+            pairAtPickup(order,rider);
             db.sql("insert into notifications(user_id,order_id,kind) select customer_id,id,'RIDER_ASSIGNED' from orders where id=?").param(order).update();
         } else retry(order,0);
         attempt(order,accept?"ASSIGNED":"REJECTED");
+    }
+    private record Pair(UUID first,UUID second,double extraKm) {}
+    // Acceptance already holds the rider lock. Skip pickups being changed by another transaction.
+    private void pairAtPickup(UUID order,UUID rider) {
+        var choices=db.sql("""
+            select b.id,a.pickup_lat,a.pickup_lng,a.latitude,a.longitude,b.latitude lat2,b.longitude lng2
+            from orders a join orders b on b.restaurant_id=a.restaurant_id
+                and b.pickup_lat=a.pickup_lat and b.pickup_lng=a.pickup_lng
+            join assignments d on d.order_id=b.id
+            where a.id=? and b.id<>a.id and a.status='READY' and b.status='READY'
+                and d.rider_id=? and d.completed_at is null and d.route_id is null
+            order by d.assigned_at,b.id for update of b skip locked
+            """).params(order,rider).query((rs,n)->{
+                double lat=rs.getDouble("latitude"), lng=rs.getDouble("longitude");
+                double lat2=rs.getDouble("lat2"), lng2=rs.getDouble("lng2");
+                double fromLat=rs.getDouble("pickup_lat"), fromLng=rs.getDouble("pickup_lng");
+                double a=distance(fromLat,fromLng,lat,lng), b=distance(fromLat,fromLng,lat2,lng2);
+                double between=distance(lat,lng,lat2,lng2);
+                UUID other=rs.getObject("id",UUID.class);
+                double extra=Math.min(a,b)+between-Math.max(a,b);
+                return new Pair(a<b?order:other,a<b?other:order,between<=2?extra:Double.POSITIVE_INFINITY);
+            }).list();
+        choices.stream().filter(p->p.extraKm()<=1).min(Comparator.comparingDouble(Pair::extraKm)).ifPresent(pair->{
+            int changed=db.sql("""
+                update assignments set route_id=?,drop_sequence=case when order_id=? then 1 else 2 end
+                where rider_id=? and order_id in (?,?) and completed_at is null and route_id is null
+                """).params(UUID.randomUUID(),pair.first(),rider,pair.first(),pair.second()).update();
+            if(changed!=2) throw new IllegalStateException("Incomplete delivery route");
+        });
     }
     // Recover stranded orders after a restart or a lost broker delivery. Leave terminal
     // failures for operator review and allow recently published messages time to arrive.

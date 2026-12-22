@@ -16,6 +16,16 @@ class RiderController {
     final Locations locations;
     RiderController(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
     static void check(Jwt jwt,UUID id) { Actor a=Actor.from(jwt); a.require("RIDER"); a.self(id); }
+    @GetMapping("/route")
+    List<Map<String,Object>> route(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+        check(jwt,id);
+        return db.sql("""
+            select a.route_id,a.drop_sequence,a.order_id,o.status,o.pickup_lat,o.pickup_lng,o.latitude,o.longitude
+            from assignments a join orders o on o.id=a.order_id
+            where a.rider_id=? and a.completed_at is null and a.route_id is not null
+            order by a.route_id,a.drop_sequence
+            """).param(id).query().listOfRows();
+    }
     @GetMapping("/availability") Map<String,Object> availability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
         check(jwt,id);
         var state=new LinkedHashMap<>(db.sql("""

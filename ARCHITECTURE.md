@@ -86,6 +86,10 @@ stateDiagram-v2
 
 ## Dispatch
 
+Each search compares the restaurant's unassigned READY orders without pending offers or terminal failures against open slots on nearby, fresh, enabled and available riders. Pending offers consume potential slots. Surge begins when at least two orders are waiting and demand exceeds supply. Redis distance remains the first priority. During surge, equal distances favor more spare slots. An unsuccessful search retries after 3 seconds during surge and 15 seconds otherwise. An existing offer still has 30 seconds to be accepted.
+
+After acceptance, the rider lock serializes pairing. The worker looks for another accepted, unpaired READY order with the same restaurant and pickup coordinates. It skips locked orders. Destinations must be within 2 km of each other and the combined trip may add at most 1 km over the longer direct trip. The shortest extra distance wins. Both assignments receive the same route ID in one transaction. Stop order is advisory and capacity is released per delivery.
+
 ```mermaid
 flowchart TD
   Ready[Commit READY and outbox row] --> Relay[Claim due rows using SKIP LOCKED]

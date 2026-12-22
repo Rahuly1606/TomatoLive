@@ -438,6 +438,94 @@ class PlatformTest {
         mac.init(new javax.crypto.spec.SecretKeySpec(secret.getBytes(),"HmacSHA256"));
         return "t="+ts+",v1="+HexFormat.of().formatHex(mac.doFinal((ts+"."+event).getBytes()));
     }
+    @Test void concurrentAcceptancesShareOneOrderedRouteVisibleOnlyToItsRider() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Route',32,40,true)").param(shop).update();
+        var session=auth.createEvaluationSession(live.tomato.auth.Account.Role.RIDER);
+        UUID rider=session.id();
+        db.sql("insert into riders(id,available,capacity) values(?,true,2)").param(rider).update();
+        locations.update(rider,new live.tomato.rider.Locations.Ping(32.0,40.0,java.time.Instant.now()));
+        UUID far=fixtureReady(shop,customer), near=fixtureReady(shop,customer);
+        db.sql("update orders set latitude=32.012 where id=?").param(far).update();
+        db.sql("update orders set latitude=32.005 where id=?").param(near).update();
+        dispatch.search(far);
+        dispatch.search(near);
+        var offers=dispatch.pending(rider);
+        assertThat(offers).hasSize(2);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks=offers.stream().map(f->pool.submit(()->{
+                start.await();
+                dispatch.decide(rider,(UUID)f.get("offer_id"),true);
+                return true;
+            })).toList();
+            start.countDown();
+            for(var task:tasks) task.get(15,java.util.concurrent.TimeUnit.SECONDS);
+        }
+        String path="/api/riders/"+rider+"/route";
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(auth.createEvaluationSession(live.tomato.auth.Account.Role.RIDER).token());
+        assertThat(http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        headers.setBearerAuth(session.token());
+        var stops=http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class).getBody();
+        assertThat(stops.size()).isEqualTo(2);
+        assertThat(stops.get(0).get("route_id").asText()).isEqualTo(stops.get(1).get("route_id").asText());
+        assertThat(stops.get(0).get("order_id").asText()).isEqualTo(near.toString());
+        assertThat(stops.get(1).get("order_id").asText()).isEqualTo(far.toString());
+        var actor=new live.tomato.common.Actor(rider,"RIDER");
+        for(UUID id:List.of(near,far)) {
+            orders.change(actor,id,new live.tomato.order.OrderService.Change("PICKED_UP",null));
+            orders.change(actor,id,new live.tomato.order.OrderService.Change("DELIVERED",null));
+        }
+        assertThat(http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),String.class).getBody()).isEqualTo("[]");
+        assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
+    }
+
+    @Test void opposingDestinationsDoNotShareARoute() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER"), rider=fixtureRider(true,36);
+        db.sql("insert into restaurants values(?,'Route',36,40,true)").param(shop).update();
+        db.sql("update riders set capacity=2 where id=?").param(rider).update();
+        for(double lat:List.of(36.008,35.992)) {
+            UUID id=fixtureReady(shop,customer);
+            db.sql("update orders set latitude=? where id=?").params(lat,id).update();
+            dispatch.search(id);
+            dispatch.decide(rider,(UUID)dispatch.pending(rider).getFirst().get("offer_id"),true);
+        }
+        assertThat(db.sql("select count(*) from assignments where rider_id=? and route_id is null")
+            .param(rider).query(Integer.class).single()).isEqualTo(2);
+    }
+
+    @Test void surgeBreaksDistanceTiesByFreeSlotsAndKeepsNearestFirst() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Surge',-22,40,true)").param(shop).update();
+        fixtureRider(true,-22.001);
+        fixtureRider(true,-22.001);
+        UUID spare=UUID.fromString(locations.nearby(-22,40).getLast());
+        db.sql("update riders set capacity=2 where id=?").param(spare).update();
+        UUID first=fixtureReady(shop,customer);
+        for(int i=0;i<6;i++) fixtureReady(shop,customer);
+        dispatch.search(first);
+        assertThat(dispatch.pending(spare)).hasSize(1);
+        assertThat(db.sql("select surge from dispatch_attempts where order_id=?").param(first).query(Boolean.class).single()).isTrue();
+        UUID close=fixtureRider(true,-22);
+        dispatch.search(fixtureReady(shop,customer));
+        assertThat(dispatch.pending(close)).hasSize(1);
+    }
+
+    @Test void surgeShortensRetryOnlyWhenDemandExceedsSupply() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Surge',-65,40,true)").param(shop).update();
+        UUID first=fixtureReady(shop,customer);
+        dispatch.search(first);
+        assertThat(db.sql("select surge from dispatch_attempts where order_id=?").param(first).query(Boolean.class).single()).isFalse();
+        UUID next=fixtureReady(shop,customer);
+        dispatch.search(next);
+        assertThat(db.sql("""
+            select d.surge and b.due-d.at=interval '3 seconds' from dispatch_attempts d
+            join outbox b on b.order_id=d.order_id where d.order_id=?
+            """).param(next).query(Boolean.class).single()).isTrue();
+    }
+
     UUID fixtureRider(boolean available,double lat) {
         UUID rider=fixtureAccount("RIDER");
         db.sql("insert into riders(id,available,capacity) values(?,?,1)").params(rider,available).update();
