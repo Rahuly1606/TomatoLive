@@ -10,6 +10,19 @@ A customer orders lunch. Once payment succeeds and the restaurant marks the food
 
 > The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
 
+## Choose a review path
+
+| Goal | Start here | Success signal |
+|---|---|---|
+| Inspect the public API without changing data | [Readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) and [OpenAPI](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) | `UP` and a JSON document containing `paths` |
+| Try a customer request in Swagger | [Generate actors](#test-logins), then [create an order](#walk-through-one-order) | `PLACED` and a total in paise |
+| Evaluate with a script or AI agent | [Python smoke test](TESTING.md#customer-smoke-test) | One order ID across two submissions and an authorized support response |
+| Verify a complete delivery including payment | [Local demo](#local-demo), then [tracking](#tracking-and-support) | Delivered order, moving coordinates and decreasing ETA |
+| Review correctness under contention | [Requirement map](PHASES.md) and [test suite](TESTING.md#automated-checks) | Concurrent requests preserve assignment and capacity limits |
+| Review operations | [Database checks](MIGRATIONS.md) and [deployment checks](DEPLOYMENT.md) | Applied migrations, consistent counters and healthy services |
+
+Use one server throughout a scenario. A local token or order ID belongs to the local database. For automated clients, use the origin `https://tomatolive-rahuly1606.onrender.com` or `http://localhost:8080` and append the path directly. Send JSON with `Content-Type: application/json` and protected requests with `Authorization: Bearer <token>`.
+
 ## Feature status
 
 | Capability | Status and how to check it |
@@ -159,6 +172,21 @@ POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/supp
 
 Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stack. This creates one paid delivery, checks support mode, moves the rider, verifies a decreasing ETA and confirms completion. Use a separate test area or wait 60 seconds after other runs so their riders' GPS entries expire.
 
+### Questions for a support review
+
+Use the same customer's token and order ID for each question. Compare the answer with `GET /api/orders/{id}` at the same stage. A missing rider before assignment is expected.
+
+| Question | Intended lookup |
+|---|---|
+| What stage is my order at? | `order_status` |
+| Has a rider been assigned? | `rider_status` |
+| Where is my rider now? | `rider_location` |
+| How many minutes until delivery? | `eta` |
+| Why is my order delayed? | `delay` |
+| Has my payment succeeded? | `payment` |
+
+Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `fallback=false`. With no provider configured, expect `local` and `fallback=true`. Grade the facts and authorization separately from model selection. Exact wording and tool selection may vary.
+
 ## Configuration
 
 | Variable | Meaning |
@@ -227,5 +255,5 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 ## Project map
 
 - [Java modules](src/main/java/live/tomato) · [Integration tests](src/test) · [Database migrations](src/main/resources/db/migration)
-- [Architecture](ARCHITECTURE.md) · [Migration notes](MIGRATIONS.md) · [Testing](TESTING.md) · [Deployment](DEPLOYMENT.md) · [Implementation phases](PHASES.md)
+- [Architecture](ARCHITECTURE.md) · [Migration notes](MIGRATIONS.md) · [Testing](TESTING.md) · [Deployment](DEPLOYMENT.md) · [Evaluator checklist](PHASES.md)
 - [Compose](compose.yaml) runs separate local services. The [Render startup script](deploy/start.sh) bundles temporary dependencies for evaluation. For production, disable evaluation, use persistent backed-up services, manage secrets outside Git, terminate TLS and disable proxy buffering for SSE.

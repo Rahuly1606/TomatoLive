@@ -1,8 +1,72 @@
 # Testing Tomato Live
 
+## Customer smoke test
+
+Save the following as `smoke.py` outside the repository. Run `python smoke.py` for a local [evaluation stack](README.md#local-demo) or `python smoke.py https://tomatolive-rahuly1606.onrender.com` for the hosted demo. Use Python 3.10+ with assertions enabled. This creates synthetic accounts and one unpaid order per invocation. It requires no signing key. Use the [read-only checks](DEPLOYMENT.md#check-a-running-service) if writes are inappropriate.
+
+```python
+import json
+import sys
+import uuid
+from urllib.request import Request, urlopen
+
+base = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080").rstrip("/")
+
+def call(path, body=None, token=None, key=None):
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if key:
+        headers["Idempotency-Key"] = key
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    with urlopen(Request(base + path, data=data, headers=headers), timeout=180) as response:
+        return json.load(response)
+
+assert call("/actuator/health/readiness")["status"] == "UP"
+actors = call("/api/eval/actors", {
+    "customers": 1, "restaurants": 1, "riders": 1, "rider_capacity": 2,
+    "near": {"lat": 16.5062, "lng": 80.648}
+})
+token = actors["customers"][0]["token"]
+shop = actors["restaurants"][0]
+body = {
+    "restaurant_id": shop["id"],
+    "items": [{"item_id": shop["item_id"], "quantity": 1}],
+    "destination": {"address": "Demo entrance", "latitude": 16.51, "longitude": 80.65}
+}
+key = str(uuid.uuid4())
+order = call("/api/orders", body, token, key)
+retry = call("/api/orders", body, token, key)
+assert retry["id"] == order["id"]
+assert order["total"] == 15600
+current = call("/api/orders/" + order["id"], token=token)
+assert current["status"] == "PLACED"
+support = call("/api/support/ask", {
+    "order_id": order["id"], "question": "Has my payment succeeded?"
+}, token)
+print(order["id"], current["status"], current["payment_status"])
+print(support["provider"], support["fallback"], support.get("tool"))
+```
+
+A passing run prints one UUID, `PLACED`, the payment state and support metadata. A local fallback is valid for this check. The test does not exercise a payment or prove provider availability. For a failure, record the failing path, HTTP status and time. Omit tokens and actor responses from logs. See [common errors](README.md#troubleshooting).
+
+## Pick the right test
+
+| Scope | Run from the repository root | Inspect |
+|---|---|---|
+| Transaction and outage tests | `mvn -B -ntp verify` | `target/surefire-reports/` |
+| One signed delivery | [Compose walkthrough](README.md#local-demo) | `reports/simulation.json` |
+| Moving rider and SSE | `python simulator/run.py --verify-tracking` | Movement, lower ETA and terminal state |
+| Throughput and saturation | [Paced scenario](#paced-daily-volume-test) | Arrivals within each window and drain time separately |
+
+Use an isolated local stack for simulations and load tests. Let previous GPS samples expire for over 60 seconds before reusing a pickup area. Copy reports before another run overwrites them.
+
 ## Automated checks
 
-Use `mvn -B -ntp clean verify` for a clean build, the full test suite and an executable JAR. The integration tests run against disposable containers. They pause Redis commands, stop and restart the RabbitMQ application, disconnect PostgreSQL clients and restore a PostgreSQL dump into a separate test database. The tracking test holds 50 authenticated subscriptions open together until each receives a snapshot. The provider key is overridden in the integration test context to keep routine runs independent of external API availability.
+Use `mvn -B -ntp clean verify` for a clean build, the full test suite and an executable JAR. The integration tests run against disposable containers. They pause Redis commands, stop and restart the RabbitMQ application, disconnect PostgreSQL clients and restore a PostgreSQL dump into a separate test database. The tracking test holds 50 authenticated subscriptions open together until each receives a snapshot. Leave both `GROQ_API_KEY` and `OPENAI_API_KEY` unset in the test shell to avoid live requests.
 
 Run `mvn -B -ntp test` from the project root with JDK 21, Maven 3.9 and Docker running. Docker needs sufficient capacity for RabbitMQ, PostgreSQL, Redis and the Testcontainers cleanup service alongside any local deployment. Tests create isolated containers. First-run image downloads and dependency resolution require network access. Surefire writes details under `target/surefire-reports/`.
 
@@ -17,7 +81,7 @@ The cross-order race deliberately creates two pending offers for a single-capaci
 
 ## End-to-end simulation
 
-Start the Compose stack with evaluation enabled. From the project root, run:
+Start the Compose stack with evaluation enabled. From the project root, run the default scenario.
 
 ```sh
 python simulator/run.py

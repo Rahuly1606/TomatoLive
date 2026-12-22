@@ -1,5 +1,28 @@
 # Tomato Live architecture
 
+## Follow one order through the code
+
+Use the order UUID to correlate the [HTTP walkthrough](README.md#walk-through-one-order), database rows and simulator results. The API and workers run in the same Spring Boot process. A broker message crosses the transaction boundary between kitchen readiness and rider selection.
+
+| Boundary | Owner | What becomes durable |
+|---|---|---|
+| Customer submits a cart | [Order service](src/main/java/live/tomato/order/OrderService.java) | One response per customer and idempotency key, item prices and initial status |
+| Gateway signs payment | [Payment module](src/main/java/live/tomato/payment) | Event identity and payment outcome, independent of food preparation |
+| Restaurant marks READY | [Order module](src/main/java/live/tomato/order) | Status history and intent to dispatch in the same commit |
+| Worker searches | [Dispatch module](src/main/java/live/tomato/dispatch) | A pending offer or a scheduled retry |
+| Rider accepts | [Dispatch](src/main/java/live/tomato/dispatch) and [rider](src/main/java/live/tomato/rider) modules | Reservation and assignment together. An unanswered offer consumes no slot |
+| Customer watches | [Tracking module](src/main/java/live/tomato/tracking) | The stream reads current state. GPS and stream connections are temporary |
+
+### Why two races require different checks
+
+**Two responses to one order.** Both can arrive before either client sees the other's result. Order locking serializes the decision. A unique assignment key also prevents a second committed rider for the same order.
+
+**Two orders competing for one rider.** The orders have different locks. Both workers may observe the last free slot. The conditional rider update at acceptance decides which transaction can reserve it. A failed reservation cannot commit an assignment. Completion releases capacity. [Inspect these invariants locally](MIGRATIONS.md#check-delivery-invariants).
+
+### How support obtains facts
+
+The [support controller](src/main/java/live/tomato/support/SupportController.java) checks customer ownership before answering. A configured provider selects a lookup from the [six supported tools](README.md#questions-for-a-support-review). The application formats the response using authorized state. Provider failures fall back to local selection. No model call is needed to accept a payment or dispatch an order.
+
 ## Design trade-offs
 
 | Decision | Benefit | Cost or failure mode |
@@ -8,7 +31,7 @@
 | PostgreSQL outbox and confirmed queue publish | READY and the dispatch intent commit together. A broker outage leaves work available for retry. | A crash after publication can produce a duplicate job. The worker locks the order and rechecks eligibility before issuing an offer. |
 | Redis GEO with expiring GPS, PostgreSQL for reservations | Proximity search stays fast. An assignment depends on a transactional capacity check at acceptance. | An old GEO member can remain after its GPS expires. Search filters stale locations. A Redis restart requires fresh pings. |
 | Customer SSE with two-second sampling | A reconnect can start from current authorized state without maintaining a replay log. | Cost grows with open connections. Brief intermediate changes may be missed. Distance-based ETA does not account for traffic. |
-| Single free Render container for evaluation | Judges can exercise the API without local infrastructure. | Cold starts, shared CPU and temporary data. Production needs persistent storage, independent resource budgets and a sustained load test. |
+| Single free Render container for evaluation | Judges can exercise the API without local infrastructure. | Cold starts, shared CPU and temporary Redis and RabbitMQ state. Production needs persistent storage, independent resource budgets and a sustained load test. |
 
 The [README](README.md#load-test-results) records measured throughput and limitations. The [Flyway migrations](src/main/resources/db/migration) define the database constraints.
 
@@ -24,7 +47,7 @@ flowchart LR
   MQ --> Worker[Dispatch worker]
   Worker --> PG
   Worker --> Redis
-  App --> AI[OpenAI Responses API]
+  App --> AI[Groq or OpenAI tool selection]
 ```
 
 ## Database

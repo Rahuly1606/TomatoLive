@@ -4,13 +4,57 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 
 | Version | Changes |
 |---|---|
-| V1 | Accounts with unique normalized email, one constrained role, revocable sessions with hashed refresh tokens |
-| V2 | Catalog, address book, price snapshots, orders, items, payment event history, idempotency keys, offers, assignments, dispatch attempts, notifications and outbox |
-| V3 | Durable admin enablement audit |
-| V4 | Unique scheduled retry per order and terminal queue failure archive |
-| V5 | Optional customer contact phone number |
+| [V1](src/main/resources/db/migration/V1__accounts.sql) | Accounts with unique normalized email, one constrained role, revocable sessions with hashed refresh tokens |
+| [V2](src/main/resources/db/migration/V2__fulfilment.sql) | Catalog, address book, price snapshots, orders, items, payment event history, idempotency keys, offers, assignments, dispatch attempts, notifications and outbox |
+| [V3](src/main/resources/db/migration/V3__operations.sql) | Durable admin enablement audit |
+| [V4](src/main/resources/db/migration/V4__dispatch_retries.sql) | Unique scheduled retry per order and terminal queue failure archive |
+| [V5](src/main/resources/db/migration/V5__contact_details.sql) | Optional customer contact phone number |
 
 A deferred order foreign key allows the idempotency key to be claimed before the order is inserted. Both commit together. Concurrent duplicates wait on the primary key. A partial unique index enforces a single pending offer per order. A permanent order/rider pair prevents repeat offers. The assignment primary key prevents a second assignment for the same order. Rider capacity is checked on a conditional update and by a database constraint. Status transitions lock the order row before changing assignment or capacity state.
 
 The accounts table is managed with JPA. Fulfilment operations use parameterized Spring JDBC against the same transaction manager for PostgreSQL row locks, conflict handling and conditional updates. GPS updates and short-lived location state live in Redis. Location history is omitted.
 
+## Inspect the local schema
+
+Start the [Compose demo](README.md#local-demo). From the repository root, open the database shell inside the PostgreSQL container.
+
+```sh
+docker compose exec postgres psql -U tomato -d tomato
+```
+
+Run the following in psql. Expect successful versioned entries V1 through V5 on this revision. Flyway records the numeric part in `version`.
+
+```sql
+SELECT version, script, success
+FROM flyway_schema_history
+ORDER BY installed_rank;
+```
+
+## Check delivery invariants
+
+After a [simulation](TESTING.md#end-to-end-simulation), run both queries in the same psql session. Each should return **zero rows**. The second query compares the current rider counter with unfinished assignments, including riders who have none.
+
+```sql
+SELECT order_id, count(*) AS assignments_per_order
+FROM assignments
+GROUP BY order_id
+HAVING count(*) > 1;
+
+SELECT r.id, r.capacity, r.active, count(a.order_id) AS unfinished
+FROM riders r
+LEFT JOIN assignments a ON a.rider_id = r.id AND a.completed_at IS NULL
+GROUP BY r.id, r.capacity, r.active
+HAVING r.active <> count(a.order_id) OR r.active > r.capacity OR r.active < 0;
+```
+
+These queries check the current snapshot. For historical capacity overlaps, inspect assignment intervals in the evaluation report. To trace a specific delivery, enter its UUID when prompted.
+
+```sql
+\prompt 'Order UUID: ' oid
+SELECT id, status FROM orders WHERE id = :'oid';
+SELECT rider_id, assigned_at, completed_at FROM assignments WHERE order_id = :'oid';
+SELECT reason, at FROM dispatch_attempts WHERE order_id = :'oid' ORDER BY at;
+\q
+```
+
+An unpaid order can have no assignment or dispatch attempts. A completed delivery should have one assignment with a completion timestamp. If an invariant fails, preserve the report and order ID before investigating. Avoid manually changing counters or applied migrations.
