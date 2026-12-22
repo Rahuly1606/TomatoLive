@@ -183,7 +183,6 @@ def track_once(oid):
         assert json.loads(response.readline().decode().removeprefix("data: "))["order_id"] == oid
 
 def poll(rider):
-    global duplicate_prevented, sse_samples
     path = f"/api/riders/{rider['id']}/offers"
     for offer in api("GET", path, token=rider["token"])["offers"]:
         fid, oid = offer["offer_id"], offer["order_id"]
@@ -213,6 +212,11 @@ def poll(rider):
             assert oid not in assigned, "Order assigned twice"
             assigned[oid] = rider["id"]
             assignment_times.append(time.monotonic() - ready[oid])
+        delivery_pool.submit(complete_delivery, rider, oid, endpoint)
+
+def complete_delivery(rider, oid, endpoint):
+    global duplicate_prevented, sse_samples
+    try:
         try:
             api("POST", endpoint + "/accept", token=rider["token"])
         except urllib.error.HTTPError as exc:
@@ -236,6 +240,8 @@ def poll(rider):
             delivered.add(oid)
             if oid in timing:
                 timing[oid]["delivered"] = time.monotonic()
+    except Exception as exc:
+        errors.append(repr(exc))
 
 def batch(function, inputs, workers):
     with futures.ThreadPoolExecutor(workers) as pool:
@@ -251,10 +257,12 @@ def distribution(values):
             for p in (50, 95, 99)}
 
 def poll_continuously():
-    while not stop.is_set():
-        start = time.monotonic()
-        batch(poll, riders, 16)
-        stop.wait(max(0, 3 - (time.monotonic() - start)))
+    global delivery_pool
+    with futures.ThreadPoolExecutor(10) as delivery_pool:
+        while not stop.is_set():
+            start = time.monotonic()
+            batch(poll, riders, 16)
+            stop.wait(max(0, 3 - (time.monotonic() - start)))
 
 def paced_stage(label, seconds, rate):
     before = set(placed)

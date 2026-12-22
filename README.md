@@ -185,6 +185,12 @@ Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stac
 
 **Average passed. Burst missed the creation deadline.** All 279 orders were paid, assigned and delivered. Both audits recorded zero duplicate assignments, capacity violations and queue processing failures. The simulator deliberately ignores one offer and rejects another to exercise recovery. Timing includes network calls and simulated rider actions. The test does not establish 24-hour capacity. The next step is to separate persistent services from the API and measure CPU, queue depth and database waits during a longer run.
 
+### Live evaluation batch
+
+The [200-order Render audit](docs/render-evaluation.json) uses 100 moving riders, 10 restaurants and 100 customers. All 200 orders were created, paid, assigned once and delivered. The audit found zero capacity violations and zero queue processing failures. Twelve offers expired and one was rejected. The mean time from READY to the first offer was 2.72 seconds. Mean time to rider acceptance was 15.43 seconds, including polling and retries. This burst still has room for improvement.
+
+To reproduce this separate scenario, run `python simulator/run.py --keep-alive --riders 100 --restaurants 10 --customers 100 --orders 200 --timeout 420` with urllib3 installed. The simulator uses a separate delivery pool so polling can continue while other riders finish deliveries.
+
 ### Reproduce locally
 
 With Docker running, Java 21 and Maven 3.9+, run `mvn -B -ntp verify` for the integration suite. Testcontainers starts disposable dependencies. The [CI workflow](.github/workflows/test.yml) also builds the Docker image.

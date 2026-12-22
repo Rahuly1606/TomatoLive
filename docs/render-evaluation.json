@@ -1,0 +1,21 @@
+{
+  "capacity_violations": 0,
+  "duplicate_assignments": 0,
+  "expired_offers": 12,
+  "rejected_offers": 1,
+  "mean_dispatch_seconds": 2.724706215,
+  "mean_assignment_seconds": 15.433245595,
+  "queue_processing_failures": 0,
+  "created": 200,
+  "paid": 200,
+  "ready": 200,
+  "assigned": 200,
+  "delivered": 200,
+  "failed_assignments": 0,
+  "orders_without_riders": 0,
+  "mean_observed_dispatch_seconds": 13.034170000001177,
+  "mean_observed_assignment_seconds": 15.54001000000062,
+  "duplicate_acceptances_prevented": 200,
+  "sse_subscriptions": 3,
+  "errors": []
+}
