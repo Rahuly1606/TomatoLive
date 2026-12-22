@@ -3,6 +3,9 @@ import java.io.IOException;
 import java.util.List;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
+import live.tomato.common.Errors.ErrorBody;
+import org.springframework.http.HttpStatus;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -14,12 +17,19 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Order(Ordered.HIGHEST_PRECEDENCE+10)
 class RateLimit extends OncePerRequestFilter {
     private final StringRedisTemplate redis;
+    private final ObjectMapper json;
     private static final DefaultRedisScript<Long> COUNT=new DefaultRedisScript<>("""
         local n=redis.call('INCR',KEYS[1])
         if n==1 then redis.call('EXPIRE',KEYS[1],60) end
         return n
         """,Long.class);
-    RateLimit(StringRedisTemplate redis) { this.redis=redis; }
+    RateLimit(StringRedisTemplate redis,ObjectMapper json) { this.redis=redis; this.json=json; }
+    private void retry(HttpServletRequest req,HttpServletResponse res,HttpStatus status,String seconds,String message) throws IOException {
+        res.setStatus(status.value());
+        res.setHeader("Retry-After",seconds);
+        res.setContentType("application/json");
+        json.writeValue(res.getOutputStream(),ErrorBody.of(status,message,req));
+    }
     protected boolean shouldNotFilter(HttpServletRequest req) { return !req.getRequestURI().startsWith("/api/"); }
     protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
         String path=req.getRequestURI();
@@ -29,15 +39,11 @@ class RateLimit extends OncePerRequestFilter {
         try {
             count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
         } catch (org.springframework.dao.DataAccessException unavailable) {
-            res.setStatus(503);
-            res.setHeader("Retry-After","3");
-            res.setContentType("application/json");
-            res.getWriter().write("{\"status\":503,\"message\":\"Request service temporarily unavailable\"}");
+            retry(req,res,HttpStatus.SERVICE_UNAVAILABLE,"3","Request service temporarily unavailable");
             return;
         }
         if(count!=null && count>(auth?60:eval?4:30000)) {
-            res.setStatus(429);res.setHeader("Retry-After","60");res.setContentType("application/json");
-            res.getWriter().write("{\"status\":429,\"message\":\"Request limit reached\"}");
+            retry(req,res,HttpStatus.TOO_MANY_REQUESTS,"60","Request limit reached");
             return;
         }
         chain.doFilter(req,res);

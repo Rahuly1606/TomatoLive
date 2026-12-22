@@ -154,6 +154,7 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /support/ask | POST customer question and order_id |
 | /notifications, /notifications/{id}/read | GET inbox, POST read acknowledgement |
 | /admin/{resource}, /admin/stats, /admin/users/{id}/enabled | GET operations, GET totals, PUT account enablement |
+| /admin/orders/{id}/delay | GET the order status, delay category and reason as an admin |
 | /eval/actors, /eval/report | POST evaluation-only actor batch or aggregate order report |
 
 Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
@@ -173,6 +174,8 @@ POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/supp
 Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stack. This creates one paid delivery, checks support mode, moves the rider, verifies a decreasing ETA and confirms completion. Use a separate test area or wait 60 seconds after other runs so their riders' GPS entries expire.
 
 ### Questions for a support review
+
+Admins can compare the customer explanation with `GET /api/admin/orders/{id}/delay`. Both use the same order facts. For example, an accepted order still in preparation after 15 minutes returns `PREPARATION_OVERDUE`. Normal progress also has a category, such as `PREPARING` or `IN_TRANSIT`. The admin response omits GPS coordinates.
 
 Use the same customer's token and order ID for each question. Compare the answer with `GET /api/orders/{id}` at the same stage. A missing rider before assignment is expected.
 

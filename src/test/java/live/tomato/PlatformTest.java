@@ -92,9 +92,54 @@ class PlatformTest {
         assertThat(dispatch.pending(rider)).hasSize(1);
     }
 
+    @Test void operationsDelayIsAdminOnlyAndMatchesTracking(
+            @Autowired org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder passwords,
+            @Autowired live.tomato.tracking.TrackingService tracking) {
+        UUID admin=fixtureAccount("ADMIN"), shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        String password=UUID.randomUUID().toString();
+        db.sql("update accounts set password_hash=? where id=?").params(passwords.encode(password),admin).update();
+        db.sql("insert into restaurants values(?,'Test',20,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,customer);
+        db.sql("insert into payments(order_id,status) values(?,'SUCCEEDED')").param(order).update();
+        db.sql("update orders set status='ACCEPTED',updated_at=now()-interval '16 minutes' where id=?").param(order).update();
+        String path="/api/admin/orders/"+order+"/delay";
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER).token());
+        assertThat(http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        headers.setBearerAuth(auth.login(admin+"@example.test",password).token());
+        var response=http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().path("category").asText()).isEqualTo("PREPARATION_OVERDUE");
+        var snapshot=tracking.snapshot(new live.tomato.common.Actor(customer,"CUSTOMER"),order);
+        assertThat(response.getBody().path("reason").asText()).isEqualTo(snapshot.delay());
+        assertThat(response.getBody().size()).isEqualTo(4);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            tracking.snapshot(new live.tomato.common.Actor(UUID.randomUUID(),"CUSTOMER"),order)).hasMessageContaining("404");
+    }
+
+    @Test void rateLimitUsesApiErrorShape(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        String key="limit:auth:127.0.0.1";
+        cache.opsForValue().set(key,"60",java.time.Duration.ofSeconds(60));
+        try {
+            var response=http.postForEntity("/api/auth/login",Map.of(),tools.jackson.databind.JsonNode.class);
+            assertRetry(response,HttpStatus.TOO_MANY_REQUESTS,"60","/api/auth/login");
+        } finally {
+            cache.delete(key);
+        }
+    }
+    private void assertRetry(ResponseEntity<tools.jackson.databind.JsonNode> response,HttpStatus status,String seconds,String path) {
+        assertThat(response.getStatusCode()).isEqualTo(status);
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo(seconds);
+        var body=response.getBody();
+        assertThat(body.path("timestamp").asText()).isNotBlank();
+        assertThat(body.path("status").asInt()).isEqualTo(status.value());
+        assertThat(body.path("error").asText()).isEqualTo(status.name());
+        assertThat(body.path("message").asText()).isNotBlank();
+        assertThat(body.path("path").asText()).isEqualTo(path);
+    }
     @Test void redisTimeoutReturnsRetryableResponseAndRecovers() throws Exception {
         assertThat(redis.execInContainer("redis-cli","CLIENT","PAUSE","4500","ALL").getExitCode()).isZero();
-        assertThat(http.getForEntity("/api/me",String.class).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertRetry(http.getForEntity("/api/me",tools.jackson.databind.JsonNode.class),HttpStatus.SERVICE_UNAVAILABLE,"3","/api/me");
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15))
             .until(()->http.getForEntity("/api/me",String.class).getStatusCode()==HttpStatus.UNAUTHORIZED);
     }

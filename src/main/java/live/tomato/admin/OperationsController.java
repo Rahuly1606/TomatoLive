@@ -3,6 +3,7 @@ import java.util.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import live.tomato.common.Actor;
+import live.tomato.tracking.TrackingService;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -15,7 +16,12 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/api")
 class OperationsController {
     final JdbcClient db;
-    OperationsController(JdbcClient db) { this.db=db; }
+    private final TrackingService tracking;
+    OperationsController(JdbcClient db,TrackingService tracking) { this.db=db; this.tracking=tracking; }
+    @GetMapping("/admin/orders/{id}/delay")
+    TrackingService.DelayReport delay(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+        return tracking.delayForOperations(Actor.from(jwt),id);
+    }
     @GetMapping("/notifications") List<Map<String,Object>> notifications(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page) {
         return db.sql("select id,order_id,kind,at,is_read from notifications where user_id=? order by id desc limit 100 offset ?")
             .params(Actor.from(jwt).id(),Math.max(0L,page)*100).query().listOfRows();

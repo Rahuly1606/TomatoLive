@@ -10,9 +10,13 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 
 @RestControllerAdvice
 public class Errors {
-    record ErrorBody(Instant timestamp,int status,String error,String message,String path) {}
+    public record ErrorBody(Instant timestamp,int status,String error,String message,String path) {
+        public static ErrorBody of(HttpStatus status,String message,HttpServletRequest request) {
+            return new ErrorBody(Instant.now(),status.value(),status.name(),message,request.getRequestURI());
+        }
+    }
     private ResponseEntity<ErrorBody> result(HttpStatus status,String message,HttpServletRequest request) {
-        return ResponseEntity.status(status).body(new ErrorBody(Instant.now(),status.value(),status.name(),message,request.getRequestURI()));
+        return ResponseEntity.status(status).body(ErrorBody.of(status,message,request));
     }
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ErrorBody> domain(ResponseStatusException e,HttpServletRequest r) {

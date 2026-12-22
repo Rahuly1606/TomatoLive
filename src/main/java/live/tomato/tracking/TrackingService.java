@@ -20,13 +20,28 @@ public class TrackingService {
     public record Snapshot(UUID order_id,String status,UUID rider_id,Locations.Ping rider_location,Boolean rider_online,Integer eta_minutes,String payment_status,String delay) {}
     public Snapshot snapshot(Actor a,UUID order) {
         a.require("CUSTOMER");
-        var row=db.sql("""
+        return snapshot(order,orderFacts(order,a));
+    }
+    public record DelayReport(UUID order_id,String status,String category,String reason) {}
+    public DelayReport delayForOperations(Actor actor,UUID order) {
+        actor.require("ADMIN");
+        var row=orderFacts(order,actor);
+        String status=(String)row.get("status");
+        UUID rider=(UUID)row.get("rider_id");
+        boolean fresh=rider!=null && !Set.of("CANCELLED","DELIVERED").contains(status) && locations.latest(rider).isPresent();
+        Delay delay=classify(row,status,rider,fresh);
+        return new DelayReport(order,status,delay.name(),delay.description);
+    }
+    private Map<String,Object> orderFacts(UUID order,Actor actor) {
+        return db.sql("""
             select o.status,o.pickup_lat,o.pickup_lng,o.latitude,o.longitude,d.rider_id,r.active,r.available,p.status payment_status,
             o.updated_at<now()-interval '15 minutes' prep_overdue,
             (select reason from dispatch_attempts where order_id=o.id order by id desc limit 1) reason
             from orders o join payments p on p.order_id=o.id left join assignments d on d.order_id=o.id left join riders r on r.id=d.rider_id
-            where o.id=? and o.customer_id=?
-            """).params(order,a.id()).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
+            where o.id=? and (o.customer_id=? or ?)
+            """).params(order,actor.id(),"ADMIN".equals(actor.role())).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
+    }
+    private Snapshot snapshot(UUID order,Map<String,Object> row) {
         String status=(String)row.get("status");
         UUID rider=(UUID)row.get("rider_id");
         boolean finished=Set.of("DELIVERED","CANCELLED").contains(status);
@@ -42,19 +57,33 @@ public class TrackingService {
         Integer eta=(int)Math.max(1,Math.ceil(km*60/speed)+handling);
         if(rider!=null && gps==null || status.equals("CANCELLED")) eta=null;
         if(status.equals("DELIVERED")) eta=0;
-        String delay=switch(status) {
-            case "PLACED" -> "SUCCEEDED".equals(row.get("payment_status"))?"Awaiting restaurant acceptance":"Awaiting successful payment";
-            case "ACCEPTED" -> Boolean.TRUE.equals(row.get("prep_overdue"))?"Restaurant preparation exceeds the 15-minute estimate":"Restaurant preparing order";
-            case "DELIVERED","CANCELLED" -> "Order closed";
-            default -> rider==null ? switch(Objects.toString(row.get("reason"),"")) {
-                case "NO_ELIGIBLE_RIDER" -> "No nearby eligible rider";
-                case "EXPIRED" -> "Rider offer expired";
-                case "OFFERED" -> "Waiting for rider response";
-                default -> "Awaiting assignment";
-            } : gps==null?"Rider location unavailable":(int)row.get("active")>1?"Rider carrying multiple orders":"Delivery in progress";
-        };
+        String delay=classify(row,status,rider,gps!=null).description;
         Boolean online=rider==null || finished?null:Boolean.TRUE.equals(row.get("available")) && gps!=null;
         return new Snapshot(order,status,rider,gps,online,eta,(String)row.get("payment_status"),delay);
+    }
+    private enum Delay {
+        ACCEPTANCE("Awaiting restaurant acceptance"), PAYMENT("Awaiting successful payment"),
+        PREPARATION_OVERDUE("Restaurant preparation exceeds the 15-minute estimate"), PREPARING("Restaurant preparing order"),
+        CLOSED("Order closed"), NO_ELIGIBLE_RIDER("No nearby eligible rider"), OFFER_EXPIRED("Rider offer expired"),
+        OFFER_PENDING("Waiting for rider response"), UNASSIGNED("Awaiting assignment"),
+        LOCATION_UNAVAILABLE("Rider location unavailable"), MULTIPLE_ORDERS("Rider carrying multiple orders"),
+        IN_TRANSIT("Delivery in progress");
+
+        final String description;
+        Delay(String description) { this.description=description; }
+    }
+    private static Delay classify(Map<String,Object> row,String status,UUID rider,boolean fresh) {
+        return switch(status) {
+            case "PLACED" -> "SUCCEEDED".equals(row.get("payment_status"))?Delay.ACCEPTANCE:Delay.PAYMENT;
+            case "ACCEPTED" -> Boolean.TRUE.equals(row.get("prep_overdue"))?Delay.PREPARATION_OVERDUE:Delay.PREPARING;
+            case "DELIVERED","CANCELLED" -> Delay.CLOSED;
+            default -> rider==null ? switch(Objects.toString(row.get("reason"),"")) {
+                case "NO_ELIGIBLE_RIDER" -> Delay.NO_ELIGIBLE_RIDER;
+                case "EXPIRED" -> Delay.OFFER_EXPIRED;
+                case "OFFERED" -> Delay.OFFER_PENDING;
+                default -> Delay.UNASSIGNED;
+            } : !fresh?Delay.LOCATION_UNAVAILABLE:(int)row.get("active")>1?Delay.MULTIPLE_ORDERS:Delay.IN_TRANSIT;
+        };
     }
     public static double distance(double a,double b,double c,double d) {
         double x=Math.pow(Math.sin(Math.toRadians(c-a)/2),2)+Math.cos(Math.toRadians(a))*Math.cos(Math.toRadians(c))*Math.pow(Math.sin(Math.toRadians(d-b)/2),2);
