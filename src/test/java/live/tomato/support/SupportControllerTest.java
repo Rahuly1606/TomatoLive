@@ -42,11 +42,22 @@ class SupportControllerTest {
         provider(200,"""
             {"choices":[{"message":{"content":"999","tool_calls":[{"type":"function","function":{"name":"eta"}}]}}]}
             """);
-        assertThat(support.ask(jwt,question).answer()).contains("12 minutes").doesNotContain("999");
+        var result=support.ask(jwt,question);
+        assertThat(result.provider()).isEqualTo("groq");
+        assertThat(result.answer()).contains("12 minutes").doesNotContain("999");
         provider(200,"""
             {"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"modify_order"}}]}}]}
             """);
         assertThat(support.ask(jwt,question).fallback()).isTrue();
+    }
+    @Test void missingProviderStillAnswersPaymentFromAuthorizedFacts() {
+        snapshot(12);
+        var local=new SupportController(tracking,new ObjectMapper(),client,"","test-model");
+        var answer=local.ask(jwt,new SupportController.Question(order,"Was my payment received?"));
+        assertThat(answer.provider()).isEqualTo("local");
+        assertThat(answer.fallback()).isTrue();
+        assertThat(answer.answer()).contains("SUCCEEDED");
+        verifyNoInteractions(client);
     }
     @Test void outageUsesOnlyKnownFacts() throws Exception {
         snapshot(null);

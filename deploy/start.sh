@@ -24,7 +24,15 @@ disk_free_limit.absolute = 100MB
 log.console.level = warning
 EOF
 ports=(6379 5672)
+if [[ -n "${GROQ_API_KEY:-}" ]]; then
+    echo 'Support configured for Groq'
+elif [[ -n "${OPENAI_API_KEY:-}" ]]; then
+    echo 'Support configured for OpenAI'
+else
+    echo 'Support using local order facts only'
+fi
 if [[ -z "${DATABASE_URL:-}" ]]; then
+    echo 'Using temporary local PostgreSQL'
     export DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/postgres
     export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
     printf '%s\n' "$DB_PASSWORD" > dbpass
@@ -35,6 +43,10 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
 else
     : "${DB_USER:?External database requires DB_USER}" "${DB_PASSWORD:?External database requires DB_PASSWORD}"
     [[ "$DATABASE_URL" == jdbc:postgresql://* ]] || { echo 'Expected JDBC PostgreSQL URL'; exit 1; }
+    if [[ "$DATABASE_URL" == jdbc:postgresql://*.neon.tech/* && "$DATABASE_URL" == *sslmode=verify-full* && "$DATABASE_URL" != *sslrootcert=* && "$DATABASE_URL" != *sslfactory=* ]]; then
+        export DATABASE_URL="${DATABASE_URL}&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+    fi
+    echo 'Using external PostgreSQL'
 fi
 redis-server --bind 127.0.0.1 --save "" --maxmemory 24mb &
 rabbitmq-server &

@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 class SupportController {
     record Question(@NotNull UUID order_id,@NotBlank @Size(max=1000) String question) {}
-    record Answer(String answer,String tool,boolean fallback) {}
+    record Answer(String answer,String tool,boolean fallback,String provider) {}
     private final TrackingService tracking;
     private final ObjectMapper json;
     private final String key,model;
@@ -30,7 +30,9 @@ class SupportController {
     }
     @PostMapping("/api/support/ask") Answer ask(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Question question) {
         var facts=tracking.snapshot(Actor.from(jwt),question.order_id);
-        String tool=select(question.question);
+        String selected=select(question.question);
+        boolean fallback=selected.equals("summary");
+        String tool=fallback?localLookup(question.question):selected;
         String eta=facts.eta_minutes()==null?"The ETA is unavailable.":"The straight-line travel estimate including handling time is "+facts.eta_minutes()+" minutes.";
         String answer=switch(tool) {
             case "eta" -> eta;
@@ -43,7 +45,16 @@ class SupportController {
             default -> "The order is "+facts.status()+". "+facts.delay()+". "+eta;
         };
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Support lookup tool={}",tool);
-        return new Answer(answer,tool,tool.equals("summary"));
+        return new Answer(answer,tool,fallback,fallback?"local":groqKey.isBlank()?"openai":"groq");
+    }
+    private static String localLookup(String question) {
+        String q=question.toLowerCase(Locale.ROOT);
+        if(q.contains("payment") || q.contains("paid")) return "payment";
+        if(q.contains("rider") || q.contains("driver")) {
+            if(q.contains("where") || q.contains("location")) return "rider_location";
+            if(q.contains("accepted") || q.contains("online")) return "rider_status";
+        }
+        return "summary";
     }
     private String select(String question) {
         boolean groq=!groqKey.isBlank();
@@ -78,7 +89,10 @@ class SupportController {
                     exhausted?"quota exhausted":"rate limited",seconds);
                 return "summary";
             }
-            if(response.statusCode()!=200) return "summary";
+            if(response.statusCode()!=200) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("Support provider returned HTTP {}",response.statusCode());
+                return "summary";
+            }
             var result=json.readTree(response.body());
             if(groq) {
                 var call=result.at("/choices/0/message/tool_calls/0");
