@@ -12,12 +12,24 @@ export RABBITMQ_MNESIA_BASE="$PWD/broker"
 export RABBITMQ_LOGS=-
 export ERL_EPMD_ADDRESS=127.0.0.1
 export RABBITMQ_NODENAME=rabbit@localhost
-export RABBITMQ_URL=amqp://127.0.0.1:5672
-export REDIS_URL=redis://127.0.0.1:6379
 umask 077
-cat > rabbitmq.conf <<'EOF'
+# Keep Render's localhost HTTP probes separate from private protocol listeners.
+private_ip=127.0.0.2
+redis_password=$(openssl rand -hex 32)
+broker_password=$(openssl rand -hex 32)
+cat > redis.conf <<EOF
+bind $private_ip
+protected-mode yes
+requirepass $redis_password
+save ""
+maxmemory 24mb
+EOF
+cat > rabbitmq.conf <<EOF
 prometheus.tcp.ip = 127.0.0.1
-listeners.tcp.1 = 127.0.0.1:5672
+listeners.tcp.1 = $private_ip:5672
+default_user = tomato
+default_pass = $broker_password
+cluster_formation.classic_config.nodes.1 = $RABBITMQ_NODENAME
 distribution.listener.interface = 127.0.0.1
 vm_memory_high_watermark.absolute = 175MiB
 disk_free_limit.absolute = 100MB
@@ -33,12 +45,12 @@ else
 fi
 if [[ -z "${DATABASE_URL:-}" ]]; then
     echo 'Using temporary local PostgreSQL'
-    export DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/postgres
+    export DATABASE_URL="jdbc:postgresql://$private_ip:5432/postgres"
     export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
     printf '%s\n' "$DB_PASSWORD" > dbpass
     initdb -D pg -U tomato --auth-local=trust --auth-host=scram-sha-256 --pwfile=dbpass --encoding=UTF8 --locale=C
     rm dbpass
-    postgres -D pg -h 127.0.0.1 -k "$PWD" -c shared_buffers=8MB -c max_connections=16 -c work_mem=1MB &
+    postgres -D pg -h "$private_ip" -k "$PWD" -c shared_buffers=8MB -c max_connections=16 -c work_mem=1MB &
     ports+=(5432)
 else
     : "${DB_USER:?External database requires DB_USER}" "${DB_PASSWORD:?External database requires DB_PASSWORD}"
@@ -48,15 +60,17 @@ else
     fi
     echo 'Using external PostgreSQL'
 fi
-redis-server --bind 127.0.0.1 --save "" --maxmemory 24mb &
+redis-server "$PWD/redis.conf" &
 rabbitmq-server &
 for port in "${ports[@]}"; do
     for attempt in {1..100}; do
-        if nc -z 127.0.0.1 "$port"; then break; fi
+        if nc -z "$private_ip" "$port"; then break; fi
         sleep 1
     done
-    nc -z 127.0.0.1 "$port" || exit 1
+    nc -z "$private_ip" "$port" || exit 1
 done
+export REDIS_URL="redis://:$redis_password@$private_ip:6379"
+export RABBITMQ_URL="amqp://tomato:$broker_password@$private_ip:5672"
 /opt/java/openjdk/bin/java -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 \
     -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError -jar /app/app.jar &
 wait -n
