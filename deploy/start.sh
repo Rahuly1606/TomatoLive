@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
+export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
 export DB_POOL_SIZE=6 DISPATCH_WORKERS=2
