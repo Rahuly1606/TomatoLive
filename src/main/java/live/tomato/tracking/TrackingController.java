@@ -11,7 +11,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.http.*;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class TrackingController {
@@ -19,7 +18,13 @@ class TrackingController {
     final JdbcClient db;
     final ObjectMapper json;
     final Semaphore slots=new Semaphore(2000);
-    TrackingController(TrackingService tracking,JdbcClient db,ObjectMapper json) { this.tracking=tracking;this.db=db;this.json=json; }
+
+    TrackingController(TrackingService tracking, JdbcClient db, ObjectMapper json) {
+        this.tracking = tracking;
+        this.db = db;
+        this.json = json;
+    }
+
     @GetMapping(value="/api/orders/{id}/track",produces="text/event-stream")
     ResponseEntity<StreamingResponseBody> stream(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id, jakarta.servlet.http.HttpServletResponse response) {
         Actor actor=Actor.from(jwt);
@@ -41,9 +46,18 @@ class TrackingController {
                     }
                     if(current.status().equals("DELIVERED")) { event(response,out,"delivery_completed",current); return; }
                     if(current.status().equals("CANCELLED")) return;
-                    if(tick%5==4) { out.write(": heartbeat\n\n".getBytes(StandardCharsets.UTF_8)); out.flush(); response.flushBuffer(); }
+                    if (tick % 5 == 4) {
+                        out.write(": heartbeat\n\n".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        response.flushBuffer();
+                    }
                     previous=current;
-                    try { Thread.sleep(2000); } catch(InterruptedException e) { Thread.currentThread().interrupt();return; }
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                     current=tracking.snapshot(actor,id);
                 }
             } finally { slots.release(); }
@@ -52,6 +66,7 @@ class TrackingController {
     }
     private void event(jakarta.servlet.http.HttpServletResponse response,OutputStream out,String type,Object payload) throws IOException {
         out.write(("event: "+type+"\ndata: "+json.writeValueAsString(payload)+"\n\n").getBytes(StandardCharsets.UTF_8));
-        out.flush(); response.flushBuffer();
+        out.flush();
+        response.flushBuffer();
     }
 }

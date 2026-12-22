@@ -6,7 +6,7 @@
 
 A customer orders lunch. Once payment succeeds and the restaurant marks the food ready, a RabbitMQ worker offers the order to the nearest eligible rider. The customer follows the rider and ETA over Server-Sent Events (SSE). PostgreSQL enforces assignments and capacity even when riders respond concurrently.
 
-**Start here.** Swagger is the interactive interface. Open it without a login, then [generate test logins](#test-logins) to call protected endpoints. For a complete delivery with simulated GPS and signed mock payment, [run the local demo](#local-demo).
+Swagger opens without a login. [Generate test logins](#test-logins) to call protected endpoints. The [local demo](#local-demo) simulates GPS updates and a signed mock payment.
 
 > The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
 

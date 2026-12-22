@@ -69,8 +69,12 @@ public class OrderService {
         String old=(String)o.get("status"), next=change.status;
         boolean valid=switch(next) {
             case "ACCEPTED","READY" -> {
-                actor.require("RESTAURANT"); actor.self((UUID)o.get("restaurant_id"));
-                yield next.equals("READY") ? old.equals("ACCEPTED") : old.equals("PLACED") && db.sql("select status from payments where order_id=?").param(id).query(String.class).single().equals("SUCCEEDED");
+                actor.require("RESTAURANT");
+                actor.self((UUID)o.get("restaurant_id"));
+                yield next.equals("READY")
+                    ? old.equals("ACCEPTED")
+                    : old.equals("PLACED") && db.sql("select status from payments where order_id=?")
+                        .param(id).query(String.class).single().equals("SUCCEEDED");
             }
             case "CANCELLED" -> {
                 actor.self((UUID)o.get(actor.role().equals("RESTAURANT")?"restaurant_id":"customer_id"));
@@ -78,7 +82,9 @@ public class OrderService {
             }
             case "PICKED_UP","DELIVERED" -> {
                 actor.require("RIDER");
-                actor.self(db.sql("select rider_id from assignments where order_id=?").param(id).query(UUID.class).optional().orElseThrow(()->new ResponseStatusException(CONFLICT,"Order unassigned")));
+                actor.self(db.sql("select rider_id from assignments where order_id=?")
+                    .param(id).query(UUID.class).optional()
+                    .orElseThrow(() -> new ResponseStatusException(CONFLICT, "Order unassigned")));
                 yield next.equals("DELIVERED")?old.equals("PICKED_UP"):old.equals("READY");
             }
             default -> false;
