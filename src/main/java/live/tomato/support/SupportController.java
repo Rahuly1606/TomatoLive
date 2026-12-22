@@ -24,7 +24,7 @@ class SupportController {
     private final ObjectMapper json;
     private final String key,model;
     @Value("${GROQ_API_KEY:}") String groqKey="";
-    @Value("${GROQ_MODEL:llama-3.3-70b-versatile}") String groqModel="llama-3.3-70b-versatile";
+    @Value("${GROQ_MODEL:openai/gpt-oss-20b}") String groqModel="openai/gpt-oss-20b";
     private final HttpClient client;
     private final java.util.concurrent.atomic.AtomicLong resumeAt=new java.util.concurrent.atomic.AtomicLong();
     private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
@@ -78,7 +78,7 @@ class SupportController {
                 payload=Map.of("model",groqModel.strip(),"messages",List.of(
                     Map.of("role","system","content","Call exactly one matching lookup tool with no arguments. Never answer directly."),
                     Map.of("role","user","content",question)),
-                    "tools",functions,"tool_choice","required","temperature",0);
+                    "tools",functions,"tool_choice","required","reasoning_effort","low");
             } else {
                 payload=Map.of("model",model,"store",false,"input",question,"tools",tools,"tool_choice","required","parallel_tool_calls",false);
             }

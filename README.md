@@ -169,7 +169,7 @@ Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stac
 | WEBHOOK_TOLERANCE_SECONDS | Accepted timestamp skew, default 300 |
 | EVAL_ENABLED | Enables bulk actor setup and evaluation reporting, default false |
 | OPENAI_API_KEY, OPENAI_MODEL | Optional support intent selection using the Responses API |
-| GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `llama-3.3-70b-versatile` |
+| GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `openai/gpt-oss-20b` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
 | DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20 |
