@@ -7,7 +7,8 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -Dmaven.test.skip=true packa
 FROM eclipse-temurin:21-jre-alpine AS jre
 FROM rabbitmq:4-alpine
 RUN apk upgrade --no-cache \
-    && apk add --no-cache postgresql17 postgresql17-client redis bash tini openssl \
+    && apk add --no-cache 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12' \
+        postgresql17 postgresql17-client redis bash tini openssl \
     && mkdir -p /app /tmp/tomato \
     && chown rabbitmq:rabbitmq /tmp/tomato
 COPY --from=jre /opt/java/openjdk /opt/java/openjdk
