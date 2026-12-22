@@ -20,6 +20,8 @@ class SupportController {
     private final TrackingService tracking;
     private final ObjectMapper json;
     private final String key,model;
+    @Value("${GROQ_API_KEY:}") String groqKey="";
+    @Value("${GROQ_MODEL:llama-3.3-70b-versatile}") String groqModel="llama-3.3-70b-versatile";
     private final HttpClient client;
     private final java.util.concurrent.atomic.AtomicLong resumeAt=new java.util.concurrent.atomic.AtomicLong();
     private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
@@ -44,13 +46,23 @@ class SupportController {
         return new Answer(answer,tool,tool.equals("summary"));
     }
     private String select(String question) {
-        if(key.isBlank() || System.currentTimeMillis()<resumeAt.get()) return "summary";
+        boolean groq=!groqKey.isBlank();
+        if((!groq && key.isBlank()) || System.currentTimeMillis()<resumeAt.get()) return "summary";
         var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
         var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description","Look up the current order's "+name,"parameters",schema,"strict",true)).toList();
         try {
-            var payload=Map.of("model",model,"store",false,"input",question,"tools",tools,"tool_choice","required","parallel_tool_calls",false);
-            var request=HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/responses")).timeout(Duration.ofSeconds(6))
-                .header("Authorization","Bearer "+key).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            Object payload;
+            if(groq) {
+                var functions=NAMES.stream().map(name->Map.of("type","function","function",
+                    Map.of("name",name,"description","Look up the current order's "+name,"parameters",schema))).toList();
+                payload=Map.of("model",groqModel,"messages",List.of(Map.of("role","user","content",question)),
+                    "tools",functions,"tool_choice","required","temperature",0);
+            } else {
+                payload=Map.of("model",model,"store",false,"input",question,"tools",tools,"tool_choice","required","parallel_tool_calls",false);
+            }
+            var endpoint=groq?"https://api.groq.com/openai/v1/chat/completions":"https://api.openai.com/v1/responses";
+            var request=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(6))
+                .header("Authorization","Bearer "+(groq?groqKey:key)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
             if(response.statusCode()==429) {
                 var error=json.readTree(response.body()).path("error");
@@ -66,7 +78,14 @@ class SupportController {
                     exhausted?"quota exhausted":"rate limited",seconds);
                 return "summary";
             }
-            if(response.statusCode()==200) for(var output:json.readTree(response.body()).path("output")) {
+            if(response.statusCode()!=200) return "summary";
+            var result=json.readTree(response.body());
+            if(groq) {
+                var call=result.at("/choices/0/message/tool_calls/0");
+                var name=call.at("/function/name").asText();
+                return "function".equals(call.path("type").asText()) && NAMES.contains(name)?name:"summary";
+            }
+            for(var output:result.path("output")) {
                 String name=output.path("name").asText();
                 if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return name;
             }

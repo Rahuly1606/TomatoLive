@@ -6,7 +6,6 @@ export HOME="$PWD"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
 export DB_POOL_SIZE=6 DISPATCH_WORKERS=2
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"
-export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
 export RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 +A 4 +SDcpu 1 +SDio 1"
 export RABBITMQ_CONFIG_FILE="$PWD/rabbitmq.conf"
 export RABBITMQ_MNESIA_BASE="$PWD/broker"
@@ -14,7 +13,6 @@ export RABBITMQ_LOGS=-
 export ERL_EPMD_ADDRESS=127.0.0.1
 export RABBITMQ_NODENAME=rabbit@localhost
 export RABBITMQ_URL=amqp://127.0.0.1:5672
-export DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/postgres
 export REDIS_URL=redis://127.0.0.1:6379
 umask 077
 cat > rabbitmq.conf <<'EOF'
@@ -25,15 +23,22 @@ vm_memory_high_watermark.absolute = 175MiB
 disk_free_limit.absolute = 100MB
 log.console.level = warning
 EOF
-if [[ ! -f pg/PG_VERSION ]]; then
+ports=(6379 5672)
+if [[ -z "${DATABASE_URL:-}" ]]; then
+    export DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/postgres
+    export DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -hex 24)}"
     printf '%s\n' "$DB_PASSWORD" > dbpass
     initdb -D pg -U tomato --auth-local=trust --auth-host=scram-sha-256 --pwfile=dbpass --encoding=UTF8 --locale=C
     rm dbpass
+    postgres -D pg -h 127.0.0.1 -k "$PWD" -c shared_buffers=8MB -c max_connections=16 -c work_mem=1MB &
+    ports+=(5432)
+else
+    : "${DB_USER:?External database requires DB_USER}" "${DB_PASSWORD:?External database requires DB_PASSWORD}"
+    [[ "$DATABASE_URL" == jdbc:postgresql://* ]] || { echo 'Expected JDBC PostgreSQL URL'; exit 1; }
 fi
-postgres -D pg -h 127.0.0.1 -k "$PWD" -c shared_buffers=8MB -c max_connections=16 -c work_mem=1MB &
 redis-server --bind 127.0.0.1 --save "" --maxmemory 24mb &
 rabbitmq-server &
-for port in 5432 6379 5672; do
+for port in "${ports[@]}"; do
     for attempt in {1..100}; do
         if nc -z 127.0.0.1 "$port"; then break; fi
         sleep 1

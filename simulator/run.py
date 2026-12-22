@@ -20,6 +20,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--url", default="http://127.0.0.1:8080")
 parser.add_argument("--keep-alive", action="store_true", help="Reuse HTTP connections on remote runs (requires urllib3)")
 parser.add_argument("--orders", type=int, default=200)
+parser.add_argument("--verify-tracking", action="store_true", help="Drive one delivery through GPS, ETA and completion events")
 parser.add_argument("--riders", type=int, default=100)
 parser.add_argument("--restaurants", type=int, default=10)
 parser.add_argument("--customers", type=int, default=100)
@@ -31,6 +32,10 @@ parser.add_argument("--peak-seconds", type=int, default=120)
 parser.add_argument("--peak-multiplier", type=float, default=5)
 parser.add_argument("--order-workers", type=int, default=12, help="Concurrent order workflows in paced stages")
 args = parser.parse_args()
+if args.verify_tracking:
+    if args.daily_target or args.endurance:
+        parser.error("Tracking verification runs separately")
+    args.orders = args.customers = args.riders = args.restaurants = 1
 if not 1 <= args.order_workers <= 64:
     parser.error("Order workers must be between 1 and 64")
 if args.endurance and os.name == "nt":
@@ -297,7 +302,62 @@ def paced_stage(label, seconds, rate):
     print(json.dumps(result), flush=True)
     return result
 
+def verify_tracking():
+    rider = riders[0]
+    rider_path = "/api/riders/" + rider["id"]
+    def ping(offset):
+        api("POST", rider_path + "/location", {"latitude": center["lat"] + offset,
+            "longitude": center["lng"], "timestamp": clock()}, rider["token"])
+    place(0)
+    oid = next(iter(placed))
+    path = "/api/orders/" + oid
+    customer = placed[oid]["token"]
+    answer = api("POST", "/api/support/ask", {"order_id": oid, "question": "What is my payment status?"}, customer)
+    print("Support tool:", answer["tool"], "fallback:", answer["fallback"], flush=True)
+    for attempt in range(50):
+        offers = api("GET", rider_path + "/offers", token=rider["token"])["offers"]
+        offer = next((x for x in offers if x["order_id"] == oid), None)
+        if offer:
+            break
+        if attempt % 5 == 4:
+            ping(.01)
+        time.sleep(1)
+    else:
+        raise RuntimeError("No matching offer")
+    api("POST", rider_path + "/offers/" + offer["offer_id"] + "/accept", token=rider["token"])
+    api("POST", path + "/status", {"status": "PICKED_UP"}, rider["token"])
+    ping(.01)
+    request = urllib.request.Request(base + path + "/track", headers={"Authorization": "Bearer " + customer})
+    seen = set()
+    with urllib.request.urlopen(request, timeout=30) as stream:
+        for line in stream:
+            if line.startswith(b"event: "):
+                event = line.decode().strip().split(": ", 1)[1]
+                data = json.loads(stream.readline().decode().removeprefix("data: "))
+                assert data["order_id"] == oid and data["rider_id"] == rider["id"]
+                print(event, data["status"], data["eta_minutes"], flush=True)
+                seen.add(event)
+                if event == "snapshot":
+                    initial = data["eta_minutes"]
+                    time.sleep(5)
+                    ping(.001)
+                elif event == "rider_location" and data["status"] == "DELIVERED":
+                    assert data["rider_location"] is None
+                elif event == "rider_location":
+                    assert abs(data["rider_location"]["latitude"] - center["lat"] - .001) < .00001
+                    seen.add("movement")
+                elif event == "eta_updated" and data["status"] == "PICKED_UP":
+                    assert 0 < data["eta_minutes"] < initial
+                    api("POST", path + "/status", {"status": "DELIVERED"}, rider["token"])
+                elif event == "delivery_completed":
+                    assert data["status"] == "DELIVERED" and data["eta_minutes"] == 0
+                    break
+    assert {"snapshot", "movement", "eta_updated", "delivery_completed"} <= seen
+
 timing = {}
+if args.verify_tracking:
+    verify_tracking()
+    raise SystemExit(0)
 mover = threading.Thread(target=move, daemon=True)
 mover.start()
 if args.endurance:
@@ -373,15 +433,17 @@ if args.daily_target is not None:
     path.write_text(json.dumps(report, indent=2))
     print(path, flush=True)
     raise SystemExit(int(not report["passed"]))
+poller = threading.Thread(target=poll_continuously, daemon=True)
+poller.start()
 try:
-    batch(place, range(args.orders), 12)
+    batch(place, range(args.orders), args.order_workers)
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline and len(delivered) < len(ready):
-        batch(poll, riders, 20)
         time.sleep(.5)
 finally:
     stop.set()
     mover.join()
+    poller.join()
 audit = api("POST", "/api/eval/report", {"orders": list(placed)}, actors["customers"][0]["token"]) if placed else {}
 report = dict(audit, created=len(placed), paid=len(paid), ready=len(ready), assigned=len(assigned),
               delivered=len(delivered), failed_assignments=len(ready)-len(assigned), orders_without_riders=len(ready.keys()-assigned.keys()),

@@ -36,6 +36,18 @@ class SupportControllerTest {
         assertThat(answer.tool()).isEqualTo("eta");
         assertThat(answer.answer()).contains("12 minutes").doesNotContain("999");
     }
+    @Test void groqSelectsOnlyAllowedToolsAndNeverSuppliesFacts() throws Exception {
+        support.groqKey="test";
+        snapshot(12);
+        provider(200,"""
+            {"choices":[{"message":{"content":"999","tool_calls":[{"type":"function","function":{"name":"eta"}}]}}]}
+            """);
+        assertThat(support.ask(jwt,question).answer()).contains("12 minutes").doesNotContain("999");
+        provider(200,"""
+            {"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"modify_order"}}]}}]}
+            """);
+        assertThat(support.ask(jwt,question).fallback()).isTrue();
+    }
     @Test void outageUsesOnlyKnownFacts() throws Exception {
         snapshot(null);
         provider(503,"{}");

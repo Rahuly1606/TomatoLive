@@ -19,7 +19,7 @@ A customer orders lunch. Once payment succeeds and the restaurant marks the food
 | Asynchronous dispatch | Verified live. The READY transaction writes an outbox record. A separate worker searches Redis GEO within 15 km, checks availability and capacity, and creates an offer. |
 | Rider decisions | Verified live. Accept, reject or let an offer expire. A second acceptance cannot create another assignment. |
 | Live tracking | Initial SSE snapshot verified live. Send fresh GPS every five seconds to see movement. ETA is distance-based and may be unavailable when GPS is stale. |
-| Support | Order-scoped answers with a local fallback. OpenAI tool selection is optional and the public demo runs without a provider key. |
+| Support | Order-scoped answers with a local fallback. Check `tool` and `fallback` in the response to distinguish model selection from a local summary. |
 | Operations | Role-scoped history, notifications, admin endpoints and evaluation reports are implemented. No public admin credentials. |
 | 50,000 orders/day | [Short rate tests](#load-test-results) completed. Sustained live capacity over 24 hours remains unverified. |
 
@@ -155,7 +155,9 @@ curl -N -H "Authorization: Bearer $CUSTOMER_TOKEN" "http://localhost:8080/api/or
 
 Every connection receives an authorized snapshot. The server samples current state every two seconds and sends changes and heartbeats. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
 
-POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/support/ask`. With provider credentials configured, the model selects a read-only lookup. The server formats facts from the authenticated order snapshot. During a provider outage it returns the local summary. The supported tool names are `order_status`, `rider_status`, `rider_location`, `eta`, `delay` and `payment`. The provider receives the question, so keep personal information out of the question field. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/support/ask`. The model selects a read-only lookup. The server formats facts from the authenticated order snapshot. The supported tool names are `order_status`, `rider_status`, `rider_location`, `eta`, `delay` and `payment`. [Groq](https://console.groq.com/docs/tool-use/overview) takes precedence when configured. Otherwise the backend can use [OpenAI](https://developers.openai.com/api/docs/guides/function-calling). A missing key, failed request or unsupported tool returns the local summary. Keep personal information out of the question because it goes to the configured provider.
+
+Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stack. This creates one paid delivery, checks support mode, moves the rider, verifies a decreasing ETA and confirms completion. Use a separate test area or wait 60 seconds after other runs so their riders' GPS entries expire.
 
 ## Configuration
 
@@ -167,6 +169,7 @@ POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/supp
 | WEBHOOK_TOLERANCE_SECONDS | Accepted timestamp skew, default 300 |
 | EVAL_ENABLED | Enables bulk actor setup and evaluation reporting, default false |
 | OPENAI_API_KEY, OPENAI_MODEL | Optional support intent selection using the Responses API |
+| GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `llama-3.3-70b-versatile` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
 | DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20 |
@@ -213,7 +216,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 | Development | OpenAI Codex assisted with implementation, tests, debugging and deployment configuration. | Review the [Java modules](src/main/java/live/tomato), migrations and tests alongside the [sequence diagrams](ARCHITECTURE.md). |
 | Evaluation | Codex ran simulated orders, signed mock webhooks, exercised delivery and adjusted client pacing and GPS timing. | The linked report preserves the failed peak result as well as the passing average. |
 | Documentation | Codex prepared the walkthrough, setup helper and trade-off notes from source and observed runs. | The guide distinguishes live checks from local instructions. |
-| Runtime | Optional OpenAI Responses API selects a read-only support tool. | The backend checks ownership and formats order facts. Ordering, dispatch, payment and tracking work without AI. |
+| Runtime | Optional Groq or OpenAI tool selection. | The backend checks ownership and formats order facts. Ordering, dispatch, payment and tracking work without AI. |
 
 ## Project map
 

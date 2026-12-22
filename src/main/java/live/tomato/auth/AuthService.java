@@ -35,10 +35,19 @@ public class AuthService {
         Account a=accounts.saveAndFlush(new Account(email.toLowerCase(Locale.ROOT),name.strip(),passwords.encode(password),role));
         return issue(a);
     }
+    // Evaluation sessions never have a password. This marker cannot authenticate.
+    private static final String SESSION_ONLY="!session-only";
+    @Transactional
+    public Tokens createEvaluationSession(Account.Role role) {
+        if(role==Account.Role.ADMIN) throw new ResponseStatusException(FORBIDDEN);
+        return issue(accounts.saveAndFlush(new Account(UUID.randomUUID()+"@example.invalid",
+            "Evaluation "+role,SESSION_ONLY,role)));
+    }
     @Transactional
     public Tokens login(String email,String password) {
         Account a=accounts.findByEmail(email.toLowerCase(Locale.ROOT)).orElse(null);
-        if (!passwords.matches(password,a==null?dummyHash:a.passwordHash) || a==null || !a.enabled)
+        boolean canLogin=a!=null && !SESSION_ONLY.equals(a.passwordHash);
+        if (!passwords.matches(password,canLogin?a.passwordHash:dummyHash) || !canLogin || !a.enabled)
             throw new ResponseStatusException(UNAUTHORIZED,"Invalid credentials");
         return issue(a);
     }

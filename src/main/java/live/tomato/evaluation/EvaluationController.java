@@ -20,14 +20,15 @@ class EvaluationController {
     final JdbcClient db;
     final Locations locations;
     EvaluationController(AuthService auth,JdbcClient db,Locations locations) { this.auth=auth;this.db=db;this.locations=locations; }
-    @PostMapping("/api/eval/actors") Map<String,Object> create(@Valid @RequestBody Actors input) {
+    @org.springframework.transaction.annotation.Transactional
+    @PostMapping("/api/eval/actors") public Map<String,Object> create(@Valid @RequestBody Actors input) {
         Map<String,Object> result=new LinkedHashMap<>();
         List<UUID> riders=new ArrayList<>();
         for(var role:List.of(Account.Role.RESTAURANT,Account.Role.CUSTOMER,Account.Role.RIDER)) {
             int count=switch(role) { case RESTAURANT->input.restaurants; case CUSTOMER->input.customers; default->input.riders; };
             List<Map<String,Object>> actors=new ArrayList<>();
             for(int i=0;i<count;i++) {
-                var account=auth.register(UUID.randomUUID()+"@example.invalid","Evaluation "+role,UUID.randomUUID().toString(),role);
+                var account=auth.createEvaluationSession(role);
                 var actor=new LinkedHashMap<String,Object>();
                 actor.put("id",account.id());actor.put("token",account.token());
                 actor.put("refresh_token",account.refresh_token());
