@@ -2,6 +2,8 @@
 
 ## Automated checks
 
+Use `mvn -B -ntp clean verify` for a clean build, the full test suite and an executable JAR. The integration tests run against disposable containers. They pause Redis commands, stop and restart the RabbitMQ application, disconnect PostgreSQL clients and restore a PostgreSQL dump into a separate test database. The tracking test holds 50 authenticated subscriptions open together until each receives a snapshot. The provider key is overridden in the integration test context to keep routine runs independent of external API availability.
+
 Run `mvn -B -ntp test` from the project root with JDK 21, Maven 3.9 and Docker running. Docker needs sufficient capacity for RabbitMQ, PostgreSQL, Redis and the Testcontainers cleanup service alongside any local deployment. Tests create isolated containers. First-run image downloads and dependency resolution require network access. Surefire writes details under `target/surefire-reports/`.
 
 | Test | Coverage |
@@ -25,11 +27,47 @@ The runner uses Python's standard library. It reads the signing secret from the 
 
 The run exits nonzero on incomplete delivery, duplicate assignments, capacity violations or unexpected HTTP errors. The terminal report is also stored in `reports/simulation.json`. Client-observed latencies include polling cadence and the initial burst of order creation. Database intervals measure READY to first offer and READY to acceptance. Run the simulator in a dedicated evaluation environment because it creates persistent accounts and order history.
 
-## Postman
+## Paced daily-volume test
+
+Run `python -u simulator/run.py --daily-target 50000` in an evaluation-enabled local deployment. The command schedules arrivals against a monotonic clock while separate workers move riders and handle offers. By default it runs 180 seconds at 50,000/86,400 orders per second and 120 seconds at five times that rate. Each stage drains before the next begins. Setup time is excluded. Options include `--average-seconds`, `--peak-seconds`, `--peak-multiplier` and `--timeout` (maximum drain time per stage). Keep the run within the actors' access-token lifetime. Each stage can audit up to 1,000 orders.
+
+The timestamped JSON in `reports/` gives scheduled arrivals, creations and completions inside each window, eventual completions, drain time and a database audit scoped to the stage. Launch lag measures time from the scheduled arrival to worker entry. Create latency includes client-side request preparation and the create HTTP call. Lifecycle latency runs from scheduled arrival through a customer GET confirming delivery. Percentiles use nearest ranks. Each stage requires all scheduled orders to complete, at most one creation to cross the window boundary, zero unexpected errors and zero audited assignment, capacity or queue failures.
+
+The runner uses 100 riders with capacity two, five-second GPS cycles, three-second offer polling cycles, ten restaurants and 100 customers by default. It exercises idempotent requests, signed payments, the restaurant lifecycle, asynchronous dispatch, duplicate acceptance protection and sampled SSE snapshots. Restaurant preparation and rider travel are accelerated. Run results characterize short-window service throughput with this actor mix. A full-day endurance test, long-lived tracking connections and representative pickup and travel durations require separate workloads.
+
+For container telemetry on Windows, run `./simulator/sample-resources.ps1` from the project root in a second shell during actor setup. It writes timestamped Docker CPU and memory readings to `reports/resources-*.csv`. Compare samples within the JSON stage timestamps to exclude actor provisioning. Back-to-back runs at the same coordinates can briefly dispatch to previous riders until their last GPS updates expire.
+
+### Local result for 50,000 orders per day
+
+The December 22 evaluation completed all 453 scheduled orders. The corrected run used the two default windows. An earlier attempt stopped during report aggregation and is excluded.
+
+| Metric | Daily average, 180 seconds | Five-times peak, 120 seconds |
+|---|---:|---:|
+| Scheduled / created in window | 105 / 105 | 348 / 348 |
+| Delivered within window / after drain (total) | 103 / 105 | 337 / 348 |
+| Drain time | 0.75 s | 3.39 s |
+| Order creation latency, p95 | 47 ms | 78 ms |
+| Mean READY to first offer | 138 ms | 156 ms |
+| Scheduled arrival to confirmed delivery, p95 | 3.22 s | 3.35 s |
+
+Both database audits reported zero duplicate assignments, capacity violations and terminal queue failures. All 453 deliberate duplicate acceptance attempts were blocked. The final readiness check returned UP. The full result is in `reports/load-50000-20261222-081100.json` and its Docker samples are in `reports/resources-20261222-080514.csv`. During the peak stage the nine backend samples averaged 33.6% CPU and reached 728 MiB of memory. RabbitMQ had the largest sampled CPU spikes, reaching 510% (about 5.1 cores). Sampling covers the whole container, including health checks.
+
+## Dispatch recovery
+
+The dispatch recovery test starts with an aged READY order without an outbox entry. It checks for two unsuccessful searches before adding a rider and verifying that one offer arrives. The recovery scheduler runs every 30 seconds. Orders with a recent attempt, pending offer, assignment, scheduled job or archived terminal failure are excluded.
+
+## Postman collection import
+
+The collection checks HTTP 200 on each request and verifies the order is paid and READY. The payment script uses the Newman 6 sandbox's built-in crypto-js module. The collection ends after the support request. Use the simulator for automatic rider acceptance and delivery. Each collection execution creates persistent local fixtures, including a READY order that will keep retrying until a rider accepts it.
 
 Import `postman/TomatoLive.postman_collection.json`. Set a Postman environment variable named `webhook_secret` to the evaluation deployment's signing secret. Run the collection in order to create actors, place and pay for an order, advance the restaurant state and query support. Collection variables hold the actor tokens for the local session. Import the OpenAPI JSON from `/v3/api-docs` for additional endpoints.
 
 ## Provider and infrastructure boundaries
 
-The automated suite covers local fallback and mocked provider tool selection and outages. It requires no paid provider credentials. A live OpenAI check requires a configured API key and a tool-capable Responses API model. The single-city daily volume target requires sustained and peak-load tests with production-like database, queue, network and SSE connection limits.
+Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client opens 2,000 simultaneous subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
 
+Run `python -u simulator/run.py --endurance --orders 50000` from the repository root for the 24-hour test. It creates persistent evaluation accounts, rotates refresh tokens in memory on a staggered schedule, and sends an order every 1.728 seconds. Keep the host and Docker running. Each run has its own `reports/endurance-*/progress.json` checkpoint updated every ten scheduled orders. Only a final passed state indicates completion. The runner stops on a scheduling gap above 60 seconds. Its final audits use groups of 1,000 orders. Capacity overlaps across group boundaries require a separate full-run database check.
+
+OpenAI quota exhaustion pauses calls for 15 minutes per running application instance. A transient HTTP 429 uses the provider's numeric Retry-After value or a 60-second default. During cooldown the service still validates ownership and reads current order facts. After the cooldown the next support request can contact the provider again.
+
+The automated suite covers local fallback and mocked provider tool selection and outages. It requires no paid provider credentials. A live OpenAI check requires a configured API key and a tool-capable Responses API model. The single-city daily volume target requires sustained and peak-load tests with production-like database, queue, network and SSE connection limits.

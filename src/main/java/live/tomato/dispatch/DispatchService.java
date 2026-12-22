@@ -14,7 +14,11 @@ public class DispatchService {
     final Locations locations;
     DispatchService(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
     private void retry(UUID order,int seconds) {
-        db.sql("insert into outbox(order_id,due) values(?,now()+make_interval(secs=>?)) on conflict(order_id) do nothing")
+        // A fast consumer can finish before the relay removes the original outbox row.
+        db.sql("""
+            insert into outbox(order_id,due) values(?,now()+make_interval(secs=>?))
+            on conflict(order_id) do update set due=excluded.due
+            """)
             .params(order,seconds).update();
     }
     private void attempt(UUID order,String reason) {
@@ -64,6 +68,23 @@ public class DispatchService {
             db.sql("insert into notifications(user_id,order_id,kind) select customer_id,id,'RIDER_ASSIGNED' from orders where id=?").param(order).update();
         } else retry(order,0);
         attempt(order,accept?"ASSIGNED":"REJECTED");
+    }
+    // Recover stranded orders after a restart or a lost broker delivery. Leave terminal
+    // failures for operator review and allow recently published messages time to arrive.
+    @Scheduled(fixedDelay=30000) @Transactional
+    public void recoverStrandedOrders() {
+        db.sql("""
+            insert into outbox(order_id)
+            select o.id from orders o
+            where o.status='READY' and o.updated_at<now()-interval '60 seconds'
+              and not exists(select 1 from assignments a where a.order_id=o.id)
+              and not exists(select 1 from offers f where f.order_id=o.id and f.status='PENDING')
+              and not exists(select 1 from outbox b where b.order_id=o.id)
+              and not exists(select 1 from failed_dispatch_jobs j where j.order_id=o.id)
+              and not exists(select 1 from dispatch_attempts d where d.order_id=o.id and d.at>now()-interval '60 seconds')
+            order by o.updated_at limit 100 for update of o skip locked
+            on conflict(order_id) do nothing
+            """).update();
     }
     @Scheduled(fixedDelay=750) @Transactional
     public void expire() {

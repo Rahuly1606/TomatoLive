@@ -43,6 +43,14 @@ class SupportControllerTest {
         assertThat(answer.fallback()).isTrue();
         assertThat(answer.answer()).contains("READY","ETA is unavailable");
     }
+    @Test void exhaustedCreditsSuppressRepeatedRequestsButRefreshLocalFacts() throws Exception {
+        snapshot(12);
+        provider(429,"{\"error\":{\"code\":\"credit_balance_exhausted\",\"type\":\"insufficient_quota\"}}");
+        assertThat(support.ask(jwt,question).fallback()).isTrue();
+        snapshot(8);
+        assertThat(support.ask(jwt,question).answer()).contains("8 minutes");
+        verify(client,times(1)).send(any(HttpRequest.class),any());
+    }
     @Test void inaccessibleOrderNeverReachesProvider() {
         when(tracking.snapshot(new Actor(customer,"CUSTOMER"),order)).thenThrow(new ResponseStatusException(NOT_FOUND,"Unknown order"));
         assertThatThrownBy(()->support.ask(jwt,question)).hasMessageContaining("404");

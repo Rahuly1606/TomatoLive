@@ -27,6 +27,8 @@ class PlatformTest {
         p.add("spring.data.redis.url",()->"redis://"+redis.getHost()+":"+redis.getMappedPort(6379));
         p.add("tomato.jwt-secret",()->secret);
         p.add("tomato.webhook-secret",()->secret);
+        p.add("OPENAI_API_KEY",()->"");
+        p.add("tomato.eval-enabled",()->"true");
     }
     @Autowired TestRestTemplate http;
     @Autowired live.tomato.auth.AuthService auth;
@@ -37,6 +39,48 @@ class PlatformTest {
     @Autowired org.springframework.jdbc.core.simple.JdbcClient db;
     @Autowired org.springframework.security.oauth2.jwt.JwtEncoder encoder;
     @Autowired org.springframework.security.oauth2.jwt.JwtDecoder decoder;
+    @Test void evaluationActorsAndHttpAuthorization() {
+        var actors=http.postForObject("/api/eval/actors",Map.of("riders",1,"customers",1,"restaurants",1,
+            "rider_capacity",2,"near",Map.of("lat",12.0,"lng",77.0)),com.fasterxml.jackson.databind.JsonNode.class);
+        var rider=actors.path("riders").get(0);
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(rider.path("token").asText());
+        String path="/api/riders/"+rider.path("id").asText();
+        var availability=http.exchange(path+"/availability",HttpMethod.GET,new HttpEntity<>(headers),Map.class);
+        assertThat(availability.getBody().get("online")).isEqualTo(true);
+        assertThat(availability.getBody().get("capacity")).isEqualTo(2);
+        var invalid=Map.of("latitude",91,"longitude",77,"timestamp",java.time.Instant.now().toString());
+        assertThat(http.postForEntity(path+"/location",new HttpEntity<>(invalid,headers),String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        headers.setBearerAuth(actors.path("customers").get(0).path("token").asText());
+        assertThat(http.exchange(path+"/offers",HttpMethod.GET,new HttpEntity<>(headers),String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(http.getForEntity("/v3/api-docs",String.class).getBody()).contains("/api/orders/{id}/track","/api/payments/webhook");
+    }
+
+    @Test void brokerOutagePreservesDispatchUntilRecovery() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',25,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        UUID rider=fixtureRider(true,25.001);
+        try {
+            assertThat(rabbit.execInContainer("rabbitmqctl","stop_app").getExitCode()).isZero();
+            db.sql("insert into outbox(order_id) values(?)").param(order).update();
+            org.awaitility.Awaitility.await().during(java.time.Duration.ofSeconds(1)).atMost(java.time.Duration.ofSeconds(5))
+                .until(()->db.sql("select count(*) from outbox where order_id=?").param(order).query(Long.class).single()==1);
+        } finally {
+            assertThat(rabbit.execInContainer("rabbitmqctl","start_app").getExitCode()).isZero();
+        }
+        locations.update(rider,new live.tomato.rider.Locations.Ping(25.001,40.0,java.time.Instant.now()));
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(45)).until(()->!dispatch.pending(rider).isEmpty());
+        dispatch.search(order);
+        assertThat(dispatch.pending(rider)).hasSize(1);
+    }
+
+    @Test void redisTimeoutReturnsRetryableResponseAndRecovers() throws Exception {
+        assertThat(redis.execInContainer("redis-cli","CLIENT","PAUSE","4500","ALL").getExitCode()).isZero();
+        assertThat(http.getForEntity("/api/me",String.class).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15))
+            .until(()->http.getForEntity("/api/me",String.class).getStatusCode()==HttpStatus.UNAUTHORIZED);
+    }
     @Test void paidOrderDispatchAndConcurrentAcceptance() throws Exception {
         var customer=auth.register("c@example.test","Customer","long-test-password",live.tomato.auth.Account.Role.CUSTOMER);
         var restaurant=auth.register("s@example.test","Restaurant","long-test-password",live.tomato.auth.Account.Role.RESTAURANT);
@@ -52,6 +96,27 @@ class PlatformTest {
         var body=new live.tomato.order.OrderService.Create(s.id(),new live.tomato.restaurant.CatalogController.Place("Home",16.52,80.62),
             List.of(new live.tomato.order.OrderService.Line(item,1)));
         var order=orders.create(c,"repeat",body);
+        var streamingClient=java.net.http.HttpClient.newHttpClient();
+        var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create(http.getRootUri()+"/api/orders/"+order.id()+"/track"))
+            .header("Authorization","Bearer "+customer.token()).build();
+        try(var executor=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var release=new java.util.concurrent.CountDownLatch(1);
+            var connected=new java.util.concurrent.CountDownLatch(50);
+            var streams=java.util.stream.IntStream.range(0,50).mapToObj(i->executor.submit(()->{
+                var response=streamingClient.send(request,java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+                try(var reader=new java.io.BufferedReader(new java.io.InputStreamReader(response.body()))) {
+                    assertThat(reader.readLine()).isEqualTo("event: snapshot");
+                    assertThat(reader.readLine()).contains(order.id().toString());
+                    connected.countDown();
+                    release.await(30,java.util.concurrent.TimeUnit.SECONDS);
+                }
+                return response.statusCode();
+            })).toList();
+            try {
+                assertThat(connected.await(25,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            } finally { release.countDown(); }
+            for(var stream:streams) assertThat(stream.get()).isEqualTo(200);
+        } finally { streamingClient.close(); }
         assertThat(orders.create(c,"repeat",body)).isEqualTo(order);
         var another=new live.tomato.order.OrderService.Create(s.id(),body.destination(),List.of(new live.tomato.order.OrderService.Line(item,2)));
         org.assertj.core.api.Assertions.assertThatThrownBy(()->orders.create(c,"repeat",another)).hasMessageContaining("409");
@@ -166,6 +231,19 @@ class PlatformTest {
         assertThat(db.sql("select status from offers where id=?").param(offer).query(String.class).single()).isEqualTo("EXPIRED");
         assertThat(db.sql("select count(*) from assignments where order_id=?").param(order).query(Long.class).single()).isZero();
     }
+    @Test void unavailableRiderSchedulesRepeatedSearchUntilOneComesOnline() {
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',-48,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("update orders set updated_at=now()-interval '2 minutes' where id=?").param(order).update();
+        dispatch.recoverStrandedOrders();
+        var wait=org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(45));
+        wait.until(()->db.sql("select count(*) from dispatch_attempts where order_id=? and reason='NO_ELIGIBLE_RIDER'")
+            .param(order).query(Long.class).single()>=2);
+        UUID rider=fixtureRider(true,-48.001);
+        wait.until(()->!dispatch.pending(rider).isEmpty());
+        assertThat(dispatch.pending(rider)).hasSize(1);
+    }
     @Test void concurrentOrdersCannotConsumeSameCapacitySlot() throws Exception {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER"), rider=fixtureRider(true,-30.0);
         db.sql("insert into restaurants values(?,'Test',-30,40,true)").param(shop).update();
@@ -191,6 +269,22 @@ class PlatformTest {
         UUID id=UUID.randomUUID();
         db.sql("insert into accounts(id,email,name,password_hash,role) values(?,?,'Fixture','disabled-login',?)").params(id,id+"@example.test",role).update();
         return id;
+    }
+    @Test void postgresConnectionLossAndBackupRestore() throws Exception {
+        UUID id=fixtureAccount("CUSTOMER");
+        var dump=postgres.execInContainer("pg_dump","-U",postgres.getUsername(),"-Fc","-f","/tmp/fixture.dump",postgres.getDatabaseName());
+        assertThat(dump.getExitCode()).isZero();
+        assertThat(postgres.execInContainer("createdb","-U",postgres.getUsername(),"restored").getExitCode()).isZero();
+        var restore=postgres.execInContainer("pg_restore","--exit-on-error","-U",postgres.getUsername(),"-d","restored","/tmp/fixture.dump");
+        assertThat(restore.getExitCode()).isZero();
+        var count=postgres.execInContainer("psql","-U",postgres.getUsername(),"-d","restored","-Atc",
+            "select count(*) from accounts where id='"+id+"'");
+        assertThat(count.getStdout().trim()).isEqualTo("1");
+        var disconnect=postgres.execInContainer("psql","-U",postgres.getUsername(),"-d",postgres.getDatabaseName(),"-Atc",
+            "select pg_terminate_backend(pid) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and backend_type='client backend'");
+        assertThat(disconnect.getStdout()).contains("t");
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30)).ignoreExceptions()
+            .until(()->db.sql("select count(*) from accounts where id=?").param(id).query(Long.class).single()==1);
     }
     @Test void concurrentOrderRetriesShareOneCommittedResponse() throws Exception {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER"), item=UUID.randomUUID();

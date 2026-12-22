@@ -9,6 +9,23 @@
       "value": "http://127.0.0.1:8080"
     }
   ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test('Successful HTTP response', () => pm.response.to.have.status(200));",
+          "if (pm.info.requestName === 'Get order') {",
+          "    pm.test('Paid and ready', () => {",
+          "        pm.expect(pm.response.json().payment_status).to.eql('SUCCEEDED');",
+          "        pm.expect(pm.response.json().status).to.eql('READY');",
+          "    });",
+          "}"
+        ]
+      }
+    }
+  ],
   "item": [
     {
       "name": "Create evaluation actors",
@@ -112,11 +129,8 @@
             "type": "text/javascript",
             "exec": [
               "const ts = String(Math.floor(Date.now() / 1000));",
-              "const encoder = new TextEncoder();",
-              "const key = await crypto.subtle.importKey(\"raw\", encoder.encode(pm.environment.get(\"webhook_secret\")), {name:\"HMAC\", hash:\"SHA-256\"}, false, [\"sign\"]);",
               "const raw = pm.variables.replaceIn(pm.request.body.raw);",
-              "const sig = await crypto.subtle.sign(\"HMAC\", key, encoder.encode(ts + \".\" + raw));",
-              "const hex = Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2,\"0\")).join(\"\");",
+              "const hex = require(\"crypto-js\").HmacSHA256(ts + \".\" + raw, pm.environment.get(\"webhook_secret\")).toString();",
               "pm.request.headers.upsert({key:\"X-Signature\",value:\"t=\"+ts+\",v1=\"+hex});"
             ]
           }

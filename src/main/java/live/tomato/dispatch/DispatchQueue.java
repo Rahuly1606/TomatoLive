@@ -20,7 +20,7 @@ public class DispatchQueue {
     }
     @Bean Queue jobs() { return QueueBuilder.durable("dispatch").deadLetterExchange("").deadLetterRoutingKey("dispatch.failed").build(); }
     @Bean Queue failures() { return QueueBuilder.durable("dispatch.failed").build(); }
-    @Scheduled(fixedDelayString="${OUTBOX_INTERVAL_MS:250}") @Transactional
+    @Scheduled(fixedDelayString="${OUTBOX_INTERVAL_MS:250}") @Transactional(rollbackFor=Exception.class)
     public void relay() throws Exception {
         var batch=db.sql("select id,order_id from outbox where due<=now() order by due,id limit 32 for update skip locked").query().listOfRows();
         for(var row:batch) {

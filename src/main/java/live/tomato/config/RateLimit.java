@@ -25,7 +25,16 @@ class RateLimit extends OncePerRequestFilter {
         String path=req.getRequestURI();
         boolean auth=path.startsWith("/api/auth/"), eval=path.equals("/api/eval/actors");
         String group=auth?"auth":eval?"eval":"api";
-        Long count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
+        Long count;
+        try {
+            count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            res.setStatus(503);
+            res.setHeader("Retry-After","3");
+            res.setContentType("application/json");
+            res.getWriter().write("{\"status\":503,\"message\":\"Request service temporarily unavailable\"}");
+            return;
+        }
         if(count!=null && count>(auth?60:eval?4:30000)) {
             res.setStatus(429);res.setHeader("Retry-After","60");res.setContentType("application/json");
             res.getWriter().write("{\"status\":429,\"message\":\"Request limit reached\"}");

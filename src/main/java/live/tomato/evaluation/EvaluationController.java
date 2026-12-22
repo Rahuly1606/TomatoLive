@@ -30,6 +30,7 @@ class EvaluationController {
                 var account=auth.register(UUID.randomUUID()+"@example.invalid","Evaluation "+role,UUID.randomUUID().toString(),role);
                 var actor=new LinkedHashMap<String,Object>();
                 actor.put("id",account.id());actor.put("token",account.token());
+                actor.put("refresh_token",account.refresh_token());
                 if(role==Account.Role.RIDER) {
                     actor.put("capacity",input.rider_capacity);
                     db.sql("insert into riders(id,available,capacity) values(?,true,?)").params(account.id(),input.rider_capacity).update();

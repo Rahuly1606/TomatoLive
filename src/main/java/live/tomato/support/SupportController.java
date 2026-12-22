@@ -21,6 +21,7 @@ class SupportController {
     private final ObjectMapper json;
     private final String key,model;
     private final HttpClient client;
+    private final java.util.concurrent.atomic.AtomicLong resumeAt=new java.util.concurrent.atomic.AtomicLong();
     private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
     SupportController(TrackingService tracking,ObjectMapper json,HttpClient client,@Value("${OPENAI_API_KEY:}") String key,@Value("${OPENAI_MODEL:gpt-4.1-mini}") String model) {
         this.tracking=tracking;this.json=json;this.client=client;this.key=key;this.model=model;
@@ -43,7 +44,7 @@ class SupportController {
         return new Answer(answer,tool,tool.equals("summary"));
     }
     private String select(String question) {
-        if(key.isBlank()) return "summary";
+        if(key.isBlank() || System.currentTimeMillis()<resumeAt.get()) return "summary";
         var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
         var tools=NAMES.stream().map(name->Map.of("type","function","name",name,"description","Look up the current order's "+name,"parameters",schema,"strict",true)).toList();
         try {
@@ -51,6 +52,20 @@ class SupportController {
             var request=HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/responses")).timeout(Duration.ofSeconds(6))
                 .header("Authorization","Bearer "+key).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+            if(response.statusCode()==429) {
+                var error=json.readTree(response.body()).path("error");
+                boolean exhausted="insufficient_quota".equals(error.path("type").asText())
+                    || Set.of("insufficient_quota","credit_balance_exhausted").contains(error.path("code").asText());
+                long seconds=exhausted?900:60;
+                if(response.headers()!=null) {
+                    var retry=response.headers().firstValue("Retry-After").orElse("");
+                    if(retry.matches("[0-9]{1,8}")) seconds=Math.max(exhausted?900:1,Long.parseLong(retry));
+                }
+                resumeAt.accumulateAndGet(System.currentTimeMillis()+seconds*1000,Math::max);
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("Support provider {}. Pausing calls for {} seconds",
+                    exhausted?"quota exhausted":"rate limited",seconds);
+                return "summary";
+            }
             if(response.statusCode()==200) for(var output:json.readTree(response.body()).path("output")) {
                 String name=output.path("name").asText();
                 if("function_call".equals(output.path("type").asText()) && NAMES.contains(name)) return name;
