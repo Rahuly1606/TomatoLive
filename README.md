@@ -10,16 +10,41 @@ Swagger opens without a login. [Generate test logins](#test-logins) to call prot
 
 > The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
 
+**Dispatch result · 23 December 2026.** On free Render, five consecutive trials each assigned 300 orders to a pool of 100 moving riders within two minutes. Every order was eventually delivered. The last assignment in each trial took 115.35–118.64 seconds. [See all runs, including misses](docs/render-dispatch.md) · [Download aggregate results](docs/render-dispatch.csv) · [Live feature checks](docs/live-review.md)
+
 ## Choose a review path
 
-| Goal | Start here | Success signal |
+**In Swagger**, start with [test logins](#test-logins) and follow [one order](#walk-through-one-order). Use the restaurant and menu item returned by your own actor request. Swagger's generated UUIDs are examples.
+
+**From a terminal or an AI coding agent**, run the following with Python 3.10+ from a fresh checkout. The [review script](simulator/review.py) uses the standard library. It creates one customer, one restaurant, one rider and four synthetic orders on the shared demo. It prompts privately for the mock webhook secret supplied in the Round 2 brief. For unattended execution, inject that value as `TOMATO_REVIEW_SECRET` through the runner's secret store. Do not put it in source code, tool output or chat.
+
+```sh
+git clone https://github.com/Rahuly1606/TomatoLive.git
+cd TomatoLive
+python simulator/review.py --live
+```
+
+Expect exit code 0, four deliveries, a cleared route, no duplicate assignments, and Groq responses with `fallback False`. The script prints synthetic order IDs for an authorized operator to check surge. It never prints tokens. A failure stops the script and may leave test records. Use fresh actors on the next run. For an isolated [local demo](#local-demo), omit `--live` and use the local signing secret. Local support can use its built-in fallback.
+
+To include the rate-limit check, use `python simulator/review.py --live --rate-limit` **instead of** the command above. Allow at least 60 seconds without actor requests from the same address first. This deliberately uses the whole actor quota. Run other checks after the window resets.
+
+For a smaller check without a webhook secret, use the [customer smoke test](TESTING.md#customer-smoke-test). For operational review, see [database checks](MIGRATIONS.md) and [deployment checks](DEPLOYMENT.md).
+
+## Checklist for manual and automated review
+
+| Item | What to do | What to verify |
 |---|---|---|
-| Inspect the public API without changing data | [Readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) and [OpenAPI](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) | `UP` and a JSON document containing `paths` |
-| Try a customer request in Swagger | [Generate actors](#test-logins), then [create an order](#walk-through-one-order) | `PLACED` and a total in paise |
-| Evaluate with a script or AI agent | [Python smoke test](TESTING.md#customer-smoke-test) | One order ID across two submissions and an authorized support response |
-| Verify a complete delivery including payment | [Local demo](#local-demo), then [tracking](#tracking-and-support) | Delivered order, moving coordinates and decreasing ETA |
-| Review correctness under contention | [Requirement map](PHASES.md) and [test suite](TESTING.md#automated-checks) | Concurrent requests preserve assignment and capacity limits |
-| Review operations | [Database checks](MIGRATIONS.md) and [deployment checks](DEPLOYMENT.md) | Applied migrations, consistent counters and healthy services |
+| M1 · Roles and errors | Call `GET /api/me` without a token. Use a customer token for restaurant acceptance. Submit quantity 0 on a new order. | 401, 403 and 400 respectively. Check `timestamp`, `status`, `error`, `message` and `path`. Admin access is separate. |
+| M2 · State and retries | [Create an order](#walk-through-one-order) twice with the same key and body. Change the quantity with that key. Try accepting before payment. | The replay keeps the same ID. Both conflicts return 409. On a separate PLACED order, cancel with a reason and verify that later transitions fail. |
+| M3 · Rider GPS | Post a fresh location every five seconds. Stop for over 60 seconds and read `GET /api/riders/{id}/availability`. | `online` becomes false. Send a fresh ping before dispatch. |
+| M4 · Dispatch | Mark a paid order READY. Inspect offers as the rider, accept once and repeat. With two fresh riders, leave a separate offer unanswered for 30 seconds. | One assignment, 409 on repeat or late acceptance, then a new offer to another eligible rider on expiry. [Concurrency evidence](docs/render-dispatch.md) |
+| M5 · Tracking | [Open the customer stream](#tracking-and-support) before pickup and move the rider toward the destination. | Snapshot, movement, updated ETA and completion. Use a streaming client to avoid response buffering. |
+| M6 · Payments | [Sign the exact bytes](#2-mock-gateway-confirms-payment). Send a modified body using the original signature, then the valid event twice. | 401 for the altered body. A valid identical retry is acknowledged without a second payment. The restaurant can now accept. |
+| M7 · Support | Ask why the order is late before payment. Ask where it is after delivery. Compare with order details and [operations delay categories](#questions-for-a-support-review). | The reason changes with the order. Inspect `provider`, `tool` and `fallback` to verify model use. |
+| G1 · Race tests | Run `mvn -B -ntp verify` with Docker, Java 21 and Maven 3.9+. | [Integration tests](src/test/java/live/tomato/PlatformTest.java) cover concurrent acceptance, expiry, capacity and recovery. |
+| G2 · Simulator | Run the [200-order scenario](#live-evaluation-batch) separately from the timed benchmark. | 100 moving riders, 200 final deliveries and zero duplicate assignments. |
+| Bonus · Batching and surge | [Pair two orders, then exhaust capacity](#verify-batching-and-surge). | One route with two ordered stops. Confirm `surge=true` in the authorized attempt history. |
+| Bonus · Rate limiting | Run the optional quota check above or use the [manual steps](#verify-batching-and-surge). | Fifth actor request in a fresh minute returns 429 and a positive `Retry-After`. |
 
 Use one server throughout a scenario. A local token or order ID belongs to the local database. For automated clients, use the origin `https://tomatolive-rahuly1606.onrender.com` or `http://localhost:8080` and append the path directly. Send JSON with `Content-Type: application/json` and protected requests with `Authorization: Bearer <token>`.
 
@@ -33,7 +58,7 @@ Use one server throughout a scenario. A local token or order ID belongs to the l
 | Rider decisions | Verified live. Accept, reject or let an offer expire. A second acceptance cannot create another assignment. |
 | Two-order routes | Accept two compatible orders before pickup. [Check the suggested stops](#verify-batching-and-surge). |
 | Surge-aware dispatch | Local demand controls retry timing and breaks distance ties. Admins can inspect the surge flag on dispatch attempts. |
-| Live tracking | Initial SSE snapshot verified live. Send fresh GPS every five seconds to see movement. ETA is distance-based and may be unavailable when GPS is stale. |
+| Live tracking | Verified live through completion. ETA fell from 4 to 1 minute as the rider moved, then to 0 at delivery. ETA is distance-based and may be unavailable when GPS is stale. |
 | Support | Check `provider`, `tool` and `fallback` to distinguish a model-selected lookup from a local answer. When fallback is active, `fallback_reason` identifies the failure category. |
 | Operations | Role-scoped history, notifications, admin endpoints and evaluation reports are implemented. No public admin credentials. |
 | 50,000 orders/day | [Short rate tests](#load-test-results) completed. Sustained live capacity over 24 hours remains unverified. |
@@ -59,6 +84,8 @@ Use **POST `/api/eval/actors` → Try it out → Execute** in Swagger. No prior 
 | Rider | `riders[0].token` | Update GPS, accept an offer, pick up and deliver |
 
 These are fresh authenticated sessions. No shared password is required. Keep the response private. Save `restaurants[0].id`, `restaurants[0].item_id` and `riders[0].id` for the walkthrough. In **Authorize**, paste the token alone. Swagger adds `Bearer`. Use **Logout** in the authorization dialog before switching roles. Access tokens last 15 minutes. Exchange `{"refresh_token":"<refresh_token>"}` at `POST /api/auth/refresh` for a new pair.
+
+For an **admin review on a local stack**, set `BOOTSTRAP_ADMIN=true`, a new `ADMIN_EMAIL` and a unique `ADMIN_PASSWORD` (16 or more characters, at most 72 UTF-8 bytes) in your private `.env` before starting Compose. Sign in with `POST /api/auth/login` using `email` and `password`. Disable bootstrap after setup. This creates an admin only when the account does not already exist. Public actor generation never grants admin privileges.
 
 ## Local demo
 
@@ -172,9 +199,17 @@ Use an isolated test area with one available rider of capacity two. Create two p
 
 Call `GET /api/riders/{id}/route` with that rider's token. The two rows share a `route_id`. Follow `drop_sequence` 1 then 2. The closer stop comes first, even if its offer arrived second. Complete each order separately. Delivered stops disappear, and a rider with no paired stops gets `[]`. The suggestion uses straight-line distances, not traffic or road routing. It never blocks an ordinary pickup or delivery.
 
-For a surge example, start with one rider of capacity one and three ready orders at the same restaurant. Leave the first offer pending. As an admin, check `GET /api/admin/attempts` for a search with `surge: true` on the waiting orders. The [dispatch rules](ARCHITECTURE.md#dispatch) explain when the flag changes.
+For surge, keep the first pair active. Mark two more paid orders READY at the same restaurant with no other nearby rider. The full rider must receive no extra offer. With an admin token, call `GET /api/admin/attempts?page=0` and match the waiting order IDs to `surge: true`. Complete the first pair and watch the waiting orders receive offers. [Dispatch rules](ARCHITECTURE.md#dispatch) explain the threshold. A delay by itself does not prove surge.
+
+For rate limiting, use a fresh minute and the [actor request](#test-logins) with all three actor counts set to 0. Keep `rider_capacity` at 2. Send it five times from the same address. Four requests should succeed and the fifth should return 429. Wait for the reset before creating actors again.
 
 ## Tracking and support
+
+For a scripted stream check, set `PAYMENT_WEBHOOK_SECRET` in your shell to the evaluator value. Run this separately from the actor quota test and other simulations. It creates one order and checks movement, decreasing ETA and delivery completion.
+
+```sh
+python simulator/run.py --verify-tracking --url https://tomatolive-rahuly1606.onrender.com
+```
 
 In a POSIX shell set `CUSTOMER_TOKEN` and `ORDER_ID` from the walkthrough. Replace the local origin with the Render origin for a live order.
 
@@ -218,9 +253,34 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 | GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `openai/gpt-oss-20b` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
-| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 6 and 12. |
+| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 6 and 20. |
 
 ## Load test results
+
+### Timed dispatch on Render
+
+The [measured build](https://github.com/Rahuly1606/TomatoLive/commit/a2eb3f8b98497a5f88f5fb858f258221256e92e4) passed seven consecutive client runs. Runs 3–7 also passed the raw database timestamp check consecutively. Trial 2 had one database timestamp just over the cutoff despite all 300 client responses arriving on time. [Full results and clock offset](docs/render-dispatch.md)
+
+| Trial | Assigned by 120 s | Last DB assignment | Delivered by 120 s | Final deliveries |
+|---|---:|---:|---:|---:|
+| 3 | 300 | 118.64 s | 236 | 300 |
+| 4 | 300 | 115.35 s | 256 | 300 |
+| 5 | 300 | 116.46 s | 264 | 300 |
+| 6 | 300 | 116.99 s | 236 | 300 |
+| 7 | 300 | 117.53 s | 232 | 300 |
+
+All five runs recorded zero duplicate assignments, capacity violations and queue processing failures. Each trial used 100 riders with capacity two. Some riders handled multiple orders and some received none. The two-minute target applies to assignment. Deliveries continued afterward.
+
+To reproduce one trial on an authorized evaluation deployment, set `PAYMENT_WEBHOOK_SECRET` in the runner environment to the matching mock value. Use a quiet test window. This creates a warm-up order and 300 peak orders. Wait at least 67 seconds between completed trials for GPS expiry and quota reset. Remove `--url` and its value to test locally.
+
+```sh
+python -m pip install urllib3
+python simulator/run.py --url https://tomatolive-rahuly1606.onrender.com --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --order-workers 48 --peak-issue-seconds 110 --wait-for-offers --parallel-replay
+```
+
+The pacing calculation is 21,600 / 86,400 × 10 × 120 = 300 orders. They arrive over 110 seconds. In `reports/load-21600-*.json`, check top-level `passed`, the peak's `accepted_by_client_in_window`, `verified_replays` and `audit`. Raw database checks require operator access. The test does not establish sustained capacity for 50,000 orders a day.
+
+### Earlier rate tests
 
 50,000 orders in 24 hours averages **0.579 orders/s**. The five-times burst is a stress scenario at **2.894 orders/s**. The [Render report](docs/render-load.json) covers a warm instance on 22 December 2026 with 16 riders, 8 restaurants, 12 customers and 32 client workers. GPS updates run every five seconds and offer polling every three seconds. Both Render benchmarks below predate the move to Neon PostgreSQL.
 
@@ -258,7 +318,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 | 401 or 403 | Check token expiry, role and ownership. For a webhook verify the exact bytes, current timestamp and correct environment secret. |
 | 409 Restaurant unavailable | Use the ID of an available restaurant and an item from its own menu. Replace Swagger's example values. |
 | 409 on acceptance | Check payment success, current status, offer expiry and rider capacity. |
-| No offer | Check GPS freshness, availability and pickup distance. With no eligible rider, dispatch retries after 15 seconds. |
+| No offer | Check GPS freshness, availability and pickup distance. With no eligible rider, dispatch retries after 15 seconds, or 3 seconds during surge. |
 | Local startup fails | Check `docker compose ps` and `docker compose logs --tail 80`. Existing database volumes retain their original passwords. |
 
 ## AI usage log
@@ -266,7 +326,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 | Stage | Assistance | Verification or limit |
 |---|---|---|
 | Development | OpenAI Codex assisted with implementation, tests, debugging and deployment configuration. | Review the [Java modules](src/main/java/live/tomato), migrations and tests alongside the [sequence diagrams](ARCHITECTURE.md). |
-| Evaluation | Codex ran simulated orders, signed mock webhooks, exercised delivery and adjusted client pacing and GPS timing. | The linked report preserves the failed peak result as well as the passing average. |
+| Evaluation | Codex ran simulated orders, signed mock webhooks, exercised delivery and adjusted client pacing and GPS timing. | The [timed results](docs/render-dispatch.md) preserve misses and passes. The four-order review script checks live behavior independently. |
 | Documentation | Codex prepared the walkthrough, setup helper and trade-off notes from source and observed runs. | The guide distinguishes live checks from local instructions. |
 | Runtime | Optional Groq or OpenAI tool selection. | The backend checks ownership and formats order facts. Ordering, dispatch, payment and tracking work without AI. |
 
