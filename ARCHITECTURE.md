@@ -84,6 +84,9 @@ stateDiagram-v2
   ACCEPTED --> READY
   READY --> PICKED_UP: assigned rider
   PICKED_UP --> DELIVERED: release slot
+  ACCEPTED --> CANCELLED: operator closure
+  READY --> CANCELLED: operator closure of assigned or archived work
+  PICKED_UP --> CANCELLED: operator closure and slot release
 ```
 
 ## Dispatch
@@ -111,6 +114,10 @@ flowchart TD
 ```
 
 On redelivery, the worker locks the order and checks its status, pending offers, assignment and archived failures. Repeated processing failures route to the dead-letter queue. The failure handler checks for a successful or scheduled dispatch before archiving a failure.
+
+The search window defaults to 900 seconds from READY or the last operator retry. The first eligible search after the deadline archives DISPATCH_TIMEOUT. Operators can [retry or close an incident](DEPLOYMENT.md#operator-recovery). Retry moves the failed row into dispatch_recoveries and commits an outbox entry under the order lock. The relay includes the most recent resolved failure ID in the dispatch-generation header so an older dead letter cannot close the new search window. The message body remains the order UUID.
+
+Account disablement serializes with checkout and rider acceptance through account locks. A restaurant with PLACED or ACCEPTED work or a rider with an unfinished assignment cannot be disabled. Exceptional closure records the prior state and assignment or incident in fulfilment_closures. A cancelled assignment leaves the active assignments table and does not count as a delivery. Its historical interval is therefore outside assignment-only evaluation reports.
 
 ## Payment
 

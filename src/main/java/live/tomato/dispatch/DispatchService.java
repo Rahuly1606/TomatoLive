@@ -19,7 +19,14 @@ public class DispatchService {
     final JdbcClient db;
     final Locations locations;
     private final Map<UUID,CountDownLatch> waiting=new ConcurrentHashMap<>();
-    DispatchService(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
+    private final int maxWaitSeconds;
+    DispatchService(JdbcClient db,Locations locations,
+            @org.springframework.beans.factory.annotation.Value("${DISPATCH_MAX_WAIT_SECONDS:900}") int maxWaitSeconds) {
+        if(maxWaitSeconds<1) throw new IllegalArgumentException("DISPATCH_MAX_WAIT_SECONDS must be positive");
+        this.db=db;
+        this.locations=locations;
+        this.maxWaitSeconds=maxWaitSeconds;
+    }
     private void retry(UUID order,int seconds) {
         // A fast consumer can finish before the relay removes the original outbox row.
         db.sql("""
@@ -44,11 +51,21 @@ public class DispatchService {
         if(!"READY".equals(o.get("status"))) return;
         // Use a fresh snapshot after the order lock. A competing worker may have
         // committed an assignment, offer or terminal failure while we waited.
-        if(db.sql("""
-            select exists(select 1 from assignments where order_id=?
-                union all select 1 from offers where order_id=? and status='PENDING'
-                union all select 1 from failed_dispatch_jobs where order_id=?)
-            """).params(order,order,order).query(Boolean.class).single()) return;
+        var overdue=db.sql("""
+            select coalesce((select retried_at from dispatch_recoveries where order_id=o.id
+                             order by failure_id desc limit 1),o.updated_at)
+                   + make_interval(secs=>?) <= clock_timestamp()
+            from orders o where id=?
+              and not exists(select 1 from assignments where order_id=o.id)
+              and not exists(select 1 from offers where order_id=o.id and status='PENDING')
+              and not exists(select 1 from failed_dispatch_jobs where order_id=o.id)
+            """).params(maxWaitSeconds,order).query(Boolean.class).optional();
+        if(overdue.isEmpty()) return;
+        if(overdue.get()) {
+            db.sql("delete from outbox where order_id=?").param(order).update();
+            archive(order,"DISPATCH_TIMEOUT");
+            return;
+        }
         boolean surge=false;
         for(int pass=0;pass<2;pass++) {
             var selection=selectRider(order,o);
@@ -60,6 +77,13 @@ public class DispatchService {
         }
         attempt(order,"NO_ELIGIBLE_RIDER",surge);
         retry(order,surge?3:15);
+    }
+    // Called under the order lock after checking eligibility for archival.
+    void archive(UUID order,String reason) {
+        db.sql("insert into failed_dispatch_jobs(order_id) values(?)").param(order).update();
+        attempt(order,reason);
+        db.sql("insert into notifications(user_id,order_id,kind) select customer_id,id,'DISPATCH_FAILURE' from orders where id=?")
+            .param(order).update();
     }
     private Map<String,Object> selectRider(UUID order,Map<String,Object> o) {
         var ranked=locations.ranked((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
@@ -131,10 +155,13 @@ public class DispatchService {
         if(!Boolean.TRUE.equals(target.get("live")))
             throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
         if(accept) {
+            if(db.sql("select id from accounts where id=? and enabled for share")
+                    .param(rider).query(UUID.class).optional().isEmpty())
+                throw new ResponseStatusException(CONFLICT,"Rider disabled");
             int active=db.sql("""
-                update riders set active=active+1 where id=? and available and active<capacity and exists(select 1 from accounts where id=? and enabled)
+                update riders set active=active+1 where id=? and available and active<capacity
                 returning active
-                """).params(rider,rider).query(Integer.class).optional().orElse(0);
+                """).param(rider).query(Integer.class).optional().orElse(0);
             if(active==0 || !locations.isFresh(rider)) throw new ResponseStatusException(CONFLICT,"Rider offline or capacity exhausted");
             int changed=db.sql("""
                 with accepted as (

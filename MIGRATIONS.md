@@ -11,6 +11,7 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 | [V5](src/main/resources/db/migration/V5__contact_details.sql) | Optional customer contact phone number |
 | [V6](src/main/resources/db/migration/V6__dispatch_routes.sql) | Optional route IDs and unique stop positions, indexes for unpaired assignments and ready orders, surge flag on dispatch attempts |
 | [V7](src/main/resources/db/migration/V7__dispatch_recovery_indexes.sql) | Indexes for terminal failure checks, recent dispatch attempts and the oldest READY orders during recovery |
+| [V8](src/main/resources/db/migration/V8__dispatch_recovery.sql) | Operator retry history, exceptional closures with assignment or failure snapshots, and open kitchen work index |
 
 A deferred order foreign key allows the idempotency key to be claimed before the order is inserted. Both commit together. Concurrent duplicates wait on the primary key. A partial unique index enforces a single pending offer per order. A permanent order/rider pair prevents repeat offers. The assignment primary key prevents a second assignment for the same order. Rider capacity is checked on a conditional update and by a database constraint. Status transitions lock the order row before changing assignment or capacity state.
 
@@ -24,7 +25,7 @@ Start the [Compose demo](README.md#local-demo). From the repository root, open t
 docker compose exec postgres psql -U tomato -d tomato
 ```
 
-In `psql`, check for seven successful migrations, V1 through V7. Flyway stores the numeric part in `version`.
+In `psql`, check for eight successful migrations, V1 through V8. Flyway stores the numeric part in `version`.
 
 ```sql
 SELECT version, script, success

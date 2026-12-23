@@ -42,7 +42,7 @@ public class OrderService {
             from restaurants r join accounts a on a.id=r.id
             cross join jsonb_array_elements(cast(? as jsonb)->'items') with ordinality as line(item,position)
             left join menu_items m on m.restaurant_id=r.id and m.id=cast(line.item->>'item_id' as uuid)
-            where r.id=? and r.available and a.enabled order by line.position
+            where r.id=? and r.available and a.enabled order by line.position for share of a
             """).params(payload,request.restaurant_id).query((rs,n)->new MenuRow(rs.getDouble(1),rs.getDouble(2),
                 rs.getObject(3,UUID.class),rs.getString(4),rs.getLong(5))).list();
         if(menu.isEmpty()) throw new ResponseStatusException(CONFLICT,"Restaurant unavailable");

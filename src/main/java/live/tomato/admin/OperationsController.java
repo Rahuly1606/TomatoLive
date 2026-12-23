@@ -33,7 +33,18 @@ class OperationsController {
     @PutMapping("/admin/users/{id}/enabled") @Transactional public void enable(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Enabled body) {
         if(id.equals(Actor.from(jwt).id())) throw new ResponseStatusException(CONFLICT,"Cannot change own administrative access");
         if(db.sql("update accounts set enabled=? where id=?").params(body.enabled,id).update()==0) throw new ResponseStatusException(NOT_FOUND,"Unknown user");
-        if(!body.enabled) db.sql("delete from sessions where account_id=?").param(id).update();
+        if(!body.enabled) {
+            // New kitchen work and rider acceptances take a shared account lock.
+            // Read after the update so we see any work committed while waiting.
+            boolean responsible=db.sql("""
+                select exists(
+                    select 1 from orders where restaurant_id=? and status in ('PLACED','ACCEPTED')
+                    union all select 1 from assignments where rider_id=? and completed_at is null
+                )
+                """).params(id,id).query(Boolean.class).single();
+            if(responsible) throw new ResponseStatusException(CONFLICT,"Account has unfinished fulfilment work");
+            db.sql("delete from sessions where account_id=?").param(id).update();
+        }
         db.sql("insert into admin_audit(actor,target,enabled) values(?,?,?)").params(Actor.from(jwt).id(),id,body.enabled).update();
     }
     @GetMapping("/admin/stats") Map<String,Object> stats() {

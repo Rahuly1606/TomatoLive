@@ -65,6 +65,7 @@ public class TrackingService {
         ACCEPTANCE("Awaiting restaurant acceptance"), PAYMENT("Awaiting successful payment"),
         PREPARATION_OVERDUE("Restaurant preparation exceeds the 15-minute estimate"), PREPARING("Restaurant preparing order"),
         CLOSED("Order closed"), NO_ELIGIBLE_RIDER("No nearby eligible rider"), OFFER_EXPIRED("Rider offer expired"),
+        DISPATCH_FAILURE("Dispatch requires operator review"),
         OFFER_PENDING("Waiting for rider response"), UNASSIGNED("Awaiting assignment"),
         LOCATION_UNAVAILABLE("Rider location unavailable"), MULTIPLE_ORDERS("Rider carrying multiple orders"),
         IN_TRANSIT("Delivery in progress");
@@ -81,6 +82,7 @@ public class TrackingService {
                 case "NO_ELIGIBLE_RIDER" -> Delay.NO_ELIGIBLE_RIDER;
                 case "EXPIRED" -> Delay.OFFER_EXPIRED;
                 case "OFFERED" -> Delay.OFFER_PENDING;
+            case "QUEUE_FAILURE","DISPATCH_TIMEOUT" -> Delay.DISPATCH_FAILURE;
                 default -> Delay.UNASSIGNED;
             } : !fresh?Delay.LOCATION_UNAVAILABLE:(int)row.get("active")>1?Delay.MULTIPLE_ORDERS:Delay.IN_TRANSIT;
         };

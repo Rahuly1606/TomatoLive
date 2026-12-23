@@ -261,6 +261,8 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /notifications, /notifications/{id}/read | GET inbox, POST read acknowledgement |
 | /admin/{resource}, /admin/stats, /admin/users/{id}/enabled | GET operations, GET totals, PUT account enablement |
 | /admin/orders/{id}/delay | GET the order status, delay category and reason as an admin |
+| /admin/failed-jobs/{failureId}/retry | POST an audited retry for an unresolved failure, using the numeric failed-job ID |
+| /admin/orders/{id}/close | POST an audited exceptional cancellation for abandoned work, with the expected status, responsible account ID and reason |
 | /eval/actors, /eval/report | POST evaluation-only actor batch or aggregate order report |
 
 Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
@@ -330,6 +332,7 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
 | DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 6 and 20. |
+| DISPATCH_MAX_WAIT_SECONDS | Positive search window starting at READY or the latest operator retry, default 900. Existing offers keep their 30-second decision window. |
 
 ## Load test results
 
@@ -398,7 +401,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 | 401 or 403 | Check token expiry, role and ownership. For a webhook verify the exact bytes, current timestamp and correct environment secret. |
 | 409 Restaurant unavailable | Use the ID of an available restaurant and an item from its own menu. Replace Swagger's example values. |
 | 409 on acceptance | Check payment success, current status, offer expiry and rider capacity. |
-| No offer | Check GPS freshness, availability and pickup distance. With no eligible rider, dispatch retries after 15 seconds, or 3 seconds during surge. |
+| No offer | Check GPS freshness, availability and pickup distance. Dispatch retries after 15 seconds, or 3 seconds during surge, until the search window ends. See [operator recovery](DEPLOYMENT.md#operator-recovery). |
 | Local startup fails | Check `docker compose ps` and `docker compose logs --tail 80`. Existing database volumes retain their original passwords. |
 
 ## AI usage log

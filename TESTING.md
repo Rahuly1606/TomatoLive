@@ -167,6 +167,8 @@ Both database audits reported zero duplicate assignments, capacity violations an
 
 ## Dispatch recovery
 
+PlatformTest checks account disablement during kitchen and rider work, operator closure at three stages, search timeout with a previously offered rider, concurrent retries of one failure, stale dead letters and RabbitMQ delivery after recovery. The OpenAPI test checks the original 37 operations and two admin actions, required headers and tracking response media type. The timeout fixture ages the READY timestamp so the test does not wait for the full production window.
+
 The dispatch recovery test starts with an aged READY order without an outbox entry. It checks for two unsuccessful searches before adding a rider and verifying that one offer arrives. The recovery scheduler runs every 30 seconds. Orders with a recent attempt, pending offer, assignment, scheduled job or archived terminal failure are excluded.
 
 ## Postman collection import

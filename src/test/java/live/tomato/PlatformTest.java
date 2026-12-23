@@ -29,6 +29,7 @@ class PlatformTest {
         p.add("tomato.jwt-secret",()->secret);
         p.add("tomato.webhook-secret",()->secret);
         p.add("OPENAI_API_KEY",()->"");
+        p.add("GROQ_API_KEY",()->"");
         p.add("tomato.eval-enabled",()->"true");
     }
     @Autowired TestRestTemplate http;
@@ -649,6 +650,161 @@ class PlatformTest {
             select d.surge and b.due-d.at=interval '3 seconds' from dispatch_attempts d
             join outbox b on b.order_id=d.order_id where d.order_id=?
             """).param(next).query(Boolean.class).single()).isTrue();
+    }
+
+    @Test void openApiRetainsExistingOperationsAndRequiredHeaders() {
+        var paths=http.getForObject("/v3/api-docs",tools.jackson.databind.JsonNode.class).path("paths");
+        var operations=Map.of(
+            "get",List.of("admin/orders/{id}/delay","admin/stats","admin/{resource}","me","me/addresses","notifications",
+                "orders","orders/{id}","orders/{id}/track","restaurants","restaurants/{id}/menu",
+                "riders/{id}/availability","riders/{id}/location","riders/{id}/offers","riders/{id}/route"),
+            "post",List.of("auth/login","auth/logout","auth/refresh","auth/register","eval/actors","eval/report",
+                "me/addresses","notifications/{id}/read","orders","orders/{id}/status","payments/webhook",
+                "restaurants/me/menu","riders/{id}/location","riders/{id}/offers/{offerId}/accept",
+                "riders/{id}/offers/{offerId}/reject","support/ask","admin/orders/{id}/close","admin/failed-jobs/{failureId}/retry"),
+            "put",List.of("admin/users/{id}/enabled","me/addresses/{id}","restaurants/me","riders/{id}/availability"),
+            "patch",List.of("me"),"delete",List.of("me/addresses/{id}"));
+        operations.forEach((method,routes)->routes.forEach(route->
+            assertThat(paths.path("/api/"+route).path(method).path("responses").has("200")).as("%s %s",method,route).isTrue()));
+        Map.of("orders","Idempotency-Key","payments/webhook","X-Signature").forEach((route,header)->{
+            var parameters=paths.path("/api/"+route).path("post").path("parameters");
+            boolean found=false;
+            for(var parameter:parameters) {
+                if(header.equals(parameter.path("name").asText()) && "header".equals(parameter.path("in").asText())
+                        && parameter.path("required").asBoolean()) found=true;
+            }
+            assertThat(found).as(header).isTrue();
+        });
+        assertThat(paths.path("/api/orders/{id}/track").at("/get/responses/200/content").has("text/event-stream")).isTrue();
+    }
+
+    HttpHeaders adminHeaders() {
+        UUID id=fixtureAccount("ADMIN");
+        String password=UUID.randomUUID().toString();
+        db.sql("update accounts set password_hash=? where id=?").params(passwords.encode(password),id).update();
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(auth.login(id+"@example.test",password).token());
+        return headers;
+    }
+    @Autowired org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder passwords;
+
+    @Test void disableProtectsOpenWork() {
+        var admin=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT"), rider=fixtureRider(true,-42);
+        db.sql("insert into restaurants values(?,'Shop',-42,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("update orders set status='ACCEPTED' where id=?").param(id).update();
+        var disable=new HttpEntity<>(Map.of("enabled",false),admin);
+        String path="/api/admin/users/{id}/enabled";
+        assertThat(http.exchange(path,HttpMethod.PUT,disable,String.class,shop).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        orders.change(new live.tomato.common.Actor(shop,"RESTAURANT"),id,new live.tomato.order.OrderService.Change("READY",null));
+        assertThat(http.exchange(path,HttpMethod.PUT,disable,String.class,shop).getStatusCode()).isEqualTo(HttpStatus.OK);
+        dispatch.search(id);
+        dispatch.decide(rider,(UUID)dispatch.pending(rider).getFirst().get("offer_id"),true);
+        var actor=new live.tomato.common.Actor(rider,"RIDER");
+        for(String next:List.of("PICKED_UP","DELIVERED")) {
+            assertThat(http.exchange(path,HttpMethod.PUT,disable,String.class,rider).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(db.sql("select enabled from accounts where id=?").param(rider).query(Boolean.class).single()).isTrue();
+            orders.change(actor,id,new live.tomato.order.OrderService.Change(next,null));
+        }
+        assertThat(http.exchange(path,HttpMethod.PUT,disable,String.class,rider).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
+    }
+
+    @Test void dispatchTimeoutCanBeRetriedOnce(@Autowired live.tomato.dispatch.DispatchQueue queue) throws Exception {
+        var admin=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT"),customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Shop',-44,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,customer);
+        UUID previous=fixtureRider(true,-44);
+        db.sql("insert into offers(id,order_id,rider_id,status) values(?,?,?,'EXPIRED')")
+            .params(UUID.randomUUID(),id,previous).update();
+        db.sql("insert into payments(order_id,status) values(?,'SUCCEEDED')").param(id).update();
+        db.sql("update orders set updated_at=now()-interval '16 minutes' where id=?").param(id).update();
+        dispatch.search(id);
+        dispatch.search(id);
+        dispatch.recoverStrandedOrders();
+        assertThat(db.sql("select count(*) from outbox where order_id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select reason from dispatch_attempts where order_id=?").param(id).query(String.class).list())
+            .containsExactly("DISPATCH_TIMEOUT");
+        long failure=db.sql("select id from failed_dispatch_jobs where order_id=?").param(id).query(Long.class).single();
+        assertThat(http.exchange("/api/admin/orders/"+id+"/delay",HttpMethod.GET,new HttpEntity<>(admin),Map.class)
+            .getBody()).containsEntry("category","DISPATCH_FAILURE");
+        assertThat(db.sql("select count(*) from notifications where order_id=? and kind='DISPATCH_FAILURE'")
+            .param(id).query(Integer.class).single()).isOne();
+        String path="/api/admin/failed-jobs/"+failure+"/retry";
+        var other=new HttpHeaders();
+        other.setBearerAuth(auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER).token());
+        assertThat(http.postForEntity(path,new HttpEntity<>(other),String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var start=new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Integer> retry=()->{
+                start.await();
+                return http.postForEntity(path,new HttpEntity<>(admin),String.class).getStatusCode().value();
+            };
+            var first=pool.submit(retry);
+            var second=pool.submit(retry);
+            start.countDown();
+            assertThat(List.of(first.get(),second.get())).containsExactlyInAnyOrder(200,409);
+        }
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).until(()->
+            db.sql("select count(*) from dispatch_attempts where order_id=? and reason='NO_ELIGIBLE_RIDER'").param(id).query(Integer.class).single()>0);
+        db.sql("delete from outbox where order_id=?").param(id).update();
+        queue.archiveFailure(id.toString());
+        assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from dispatch_recoveries where order_id=?").param(id).query(Integer.class).single()).isOne();
+        assertThat(dispatch.pending(previous)).isEmpty();
+        UUID rider=fixtureRider(true,-44);
+        dispatch.search(id);
+        assertThat(dispatch.pending(rider)).hasSize(1);
+    }
+
+    @Test void operatorCanCloseAbandonedWorkOnceWithoutReportingDelivery() {
+        var admin=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT"),customer=fixtureAccount("CUSTOMER"),rider=fixtureRider(true,-43);
+        db.sql("insert into restaurants values(?,'Shop',-43,40,true)").param(shop).update();
+        for(String stage:List.of("ACCEPTED","READY","PICKED_UP")) {
+            UUID id=fixtureReady(shop,customer);
+            db.sql("insert into payments(order_id,status) values(?,'SUCCEEDED')").param(id).update();
+            boolean kitchen=stage.equals("ACCEPTED");
+            if(kitchen) db.sql("update orders set status='ACCEPTED' where id=?").param(id).update();
+            else {
+                dispatch.search(id);
+                dispatch.decide(rider,(UUID)dispatch.pending(rider).getFirst().get("offer_id"),true);
+                if(stage.equals("PICKED_UP"))
+                    orders.change(new live.tomato.common.Actor(rider,"RIDER"),id,new live.tomato.order.OrderService.Change(stage,null));
+            }
+            String path="/api/admin/orders/"+id+"/close";
+            var body=Map.of("expected_status",stage,"responsible_id",kitchen?shop:rider,"reason","Operator confirmed abandonment");
+            var wrong=new HttpHeaders();
+            wrong.setBearerAuth(auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER).token());
+            assertThat(http.postForEntity(path,new HttpEntity<>(body,wrong),String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            var stale=Map.of("expected_status","PLACED","responsible_id",shop,"reason","Stale decision");
+            assertThat(http.postForEntity(path,new HttpEntity<>(stale,admin),String.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            var request=new HttpEntity<>(body,admin);
+            assertThat(http.postForEntity(path,request,String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(http.postForEntity(path,request,String.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(orders.details(new live.tomato.common.Actor(customer,"CUSTOMER"),id))
+                .containsEntry("status","CANCELLED").containsEntry("payment_status","SUCCEEDED");
+            assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
+            assertThat(db.sql("select count(*) from assignments where order_id=?").param(id).query(Integer.class).single()).isZero();
+            assertThat(db.sql("select previous_status from fulfilment_closures where order_id=?").param(id).query(String.class).single()).isEqualTo(stage);
+        }
+    }
+
+    @Test void archivedBrokerFailureRetriesThroughRabbit(@Autowired live.tomato.dispatch.DispatchQueue queue) {
+        var admin=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT"),rider=fixtureRider(true,-45);
+        db.sql("insert into restaurants values(?,'Shop',-45,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        queue.archiveFailure(order.toString());
+        long failure=db.sql("select id from failed_dispatch_jobs where order_id=?").param(order).query(Long.class).single();
+        var retry=http.postForEntity("/api/admin/failed-jobs/"+failure+"/retry",new HttpEntity<>(admin),String.class);
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.OK);
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15)).until(()->!dispatch.pending(rider).isEmpty());
+        queue.archiveFailure(order.toString());
+        assertThat(dispatch.pending(rider)).hasSize(1);
+        assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(order).query(Integer.class).single()).isZero();
     }
 
     UUID fixtureRider(boolean available,double lat) {
