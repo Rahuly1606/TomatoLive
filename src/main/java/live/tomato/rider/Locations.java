@@ -50,14 +50,21 @@ public class Locations {
     }
     private static final DefaultRedisScript<List> NEARBY=new DefaultRedisScript<>("""
         local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',ARGV[3],'km','ASC','WITHDIST')
-        local ids,distances={},{}
+        local ids,distances,stale={},{},{}
         for _,entry in ipairs(ranked) do
           local id=entry[1]
           if redis.call('EXISTS','location:'..id)==1 then
             table.insert(ids,id)
             table.insert(distances,entry[2])
-          else redis.call('ZREM',KEYS[1],id) end
+          else
+            stale[#stale+1]=id
+            if #stale==128 then
+              redis.call('ZREM',KEYS[1],unpack(stale))
+              stale={}
+            end
+          end
         end
+        if #stale>0 then redis.call('ZREM',KEYS[1],unpack(stale)) end
         return {table.concat(ids,','),table.concat(distances,',')}
         """,List.class);
     public List<String> nearby(double lat,double lng) {

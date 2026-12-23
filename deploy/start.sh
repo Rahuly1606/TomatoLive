@@ -5,7 +5,8 @@ export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
 export DB_POOL_SIZE=10 DISPATCH_WORKERS=4
-export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=2
+# Let the next idle worker take the next order instead of reserving it behind a slow search.
+export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=1
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"
 export RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 +A 4 +SDcpu 1 +SDio 1"
 export RABBITMQ_CONFIG_FILE="$PWD/rabbitmq.conf"

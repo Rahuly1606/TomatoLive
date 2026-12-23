@@ -21,6 +21,18 @@ public class DispatchQueue {
     }
     @Bean Queue jobs() { return QueueBuilder.durable("dispatch").deadLetterExchange("").deadLetterRoutingKey("dispatch.failed").build(); }
     @Bean Queue failures() { return QueueBuilder.durable("dispatch.failed").build(); }
+    @Scheduled(initialDelay=30000,fixedDelay=30000)
+    public void logQueueHealth() {
+        rabbit.execute(channel -> {
+            var jobs=channel.queueDeclarePassive("dispatch");
+            var failures=channel.queueDeclarePassive("dispatch.failed");
+            org.slf4j.LoggerFactory.getLogger(getClass()).atInfo()
+                .addKeyValue("ready",jobs.getMessageCount()).addKeyValue("consumers",jobs.getConsumerCount())
+                .addKeyValue("failed_ready",failures.getMessageCount()).addKeyValue("failure_consumers",failures.getConsumerCount())
+                .log("Dispatch queue health");
+            return null;
+        });
+    }
     @Scheduled(fixedDelayString="${OUTBOX_INTERVAL_MS:250}") @Transactional(rollbackFor=Exception.class)
     public void relay() throws Exception {
         var batch=db.sql("select id,order_id from outbox where due<=now() order by due,id limit 32 for update skip locked").query().listOfRows();
@@ -43,8 +55,23 @@ public class DispatchQueue {
     @RabbitListener(queues="dispatch.failed",concurrency="1") @Transactional
     public void archiveFailure(String message) {
         UUID order=UUID.fromString(message);
-        db.sql("insert into failed_dispatch_jobs(order_id) values(?)").param(order).update();
-        db.sql("insert into dispatch_attempts(order_id,reason) values(?,'QUEUE_FAILURE')").param(order).update();
-        db.sql("insert into notifications(user_id,order_id,kind) select customer_id,id,'DISPATCH_FAILURE' from orders where id=?").param(order).update();
+        // A previously published copy may already have succeeded or scheduled a retry.
+        if(!"READY".equals(db.sql("select status from orders where id=? for update")
+            .param(order).query(String.class).optional().orElse(null))) return;
+        db.sql("""
+            with archived as (
+                insert into failed_dispatch_jobs(order_id)
+                select id from orders o where id=?
+                  and not exists(select 1 from assignments where order_id=o.id)
+                  and not exists(select 1 from offers where order_id=o.id and status='PENDING')
+                  and not exists(select 1 from failed_dispatch_jobs where order_id=o.id)
+                  and not exists(select 1 from outbox where order_id=o.id)
+                returning order_id
+            ), recorded as (
+                insert into dispatch_attempts(order_id,reason) select order_id,'QUEUE_FAILURE' from archived
+            )
+            insert into notifications(user_id,order_id,kind)
+            select o.customer_id,o.id,'DISPATCH_FAILURE' from orders o join archived a on a.order_id=o.id
+            """).param(order).update();
     }
 }

@@ -425,6 +425,76 @@ class PlatformTest {
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30)).ignoreExceptions()
             .until(()->db.sql("select count(*) from accounts where id=?").param(id).query(Long.class).single()==1);
     }
+    @Test void staleLocationCleanupSpansBatches(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        var stale=java.util.stream.IntStream.range(0,131).mapToObj(i->UUID.randomUUID().toString()).toList();
+        for(String id:stale) cache.opsForGeo().add("tomato:riders",new org.springframework.data.geo.Point(40,-56),id);
+        UUID fresh=fixtureRider(true,-56);
+        assertThat(locations.nearby(-56,40)).containsExactly(fresh.toString());
+        assertThat(cache.opsForZSet().score("tomato:riders",stale.getFirst())).isNull();
+        assertThat(cache.opsForZSet().score("tomato:riders",stale.getLast())).isNull();
+    }
+
+    @Test void concurrentFailureDeliveryArchivesOnlyOnce(@Autowired live.tomato.dispatch.DispatchQueue queue) throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Test',-32,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var start=new java.util.concurrent.CountDownLatch(1);
+            var copies=java.util.stream.IntStream.range(0,6).mapToObj(i->pool.submit(()->{
+                start.await();queue.archiveFailure(id.toString());return true;
+            })).toList();
+            start.countDown();
+            for(var copy:copies) copy.get(10,java.util.concurrent.TimeUnit.SECONDS);
+        }
+        dispatch.search(id);
+        db.sql("update orders set updated_at=now()-interval '2 minutes' where id=?").param(id).update();
+        dispatch.recoverStrandedOrders();
+        assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(id).query(Integer.class).single()).isOne();
+        assertThat(db.sql("select count(*) from notifications where order_id=? and kind='DISPATCH_FAILURE'").param(id).query(Integer.class).single()).isOne();
+        assertThat(db.sql("select count(*) from outbox where order_id=?").param(id).query(Integer.class).single()).isZero();
+    }
+
+    @Test void lostDispatchRecoversAndLateFailureIsIgnored(@Autowired live.tomato.dispatch.DispatchQueue queue) {
+        UUID shop=fixtureAccount("RESTAURANT"), rider=fixtureRider(true,-33);
+        db.sql("insert into restaurants values(?,'Test',-33,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("update orders set updated_at=now()-interval '2 minutes' where id=?").param(id).update();
+        dispatch.recoverStrandedOrders();
+        dispatch.recoverStrandedOrders();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15)).until(()->!dispatch.pending(rider).isEmpty());
+        queue.archiveFailure(id.toString());
+        UUID offer=(UUID)dispatch.pending(rider).getFirst().get("offer_id");
+        dispatch.decide(rider,offer,true);
+        queue.archiveFailure(id.toString());
+        queue.receive(id.toString());
+        assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from assignments where order_id=?").param(id).query(Integer.class).single()).isOne();
+        assertThat(dispatch.pending(rider)).isEmpty();
+    }
+
+    @Test void concurrentSweepersOnlyExpireEachOfferOnce() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"), rider=fixtureRider(true,-34);
+        db.sql("insert into restaurants values(?,'Test',-34,40,true)").param(shop).update();
+        UUID customer=fixtureAccount("CUSTOMER");
+        var ids=List.of(fixtureReady(shop,customer),fixtureReady(shop,customer));
+        for(UUID id:ids) {
+            UUID offer=UUID.randomUUID();
+            db.sql("insert into offers(id,order_id,rider_id,status,expires_at) values(?,?,?,'PENDING',now()-interval '1 second')")
+                .params(offer,id,rider).update();
+            org.assertj.core.api.Assertions.assertThatThrownBy(()->dispatch.decide(rider,offer,true)).hasMessageContaining("409");
+        }
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first=pool.submit(dispatch::expire);
+            var second=pool.submit(dispatch::expire);
+            first.get();second.get();
+        }
+        for(UUID id:ids) {
+            assertThat(db.sql("select count(*) from dispatch_attempts where order_id=? and reason='EXPIRED'").param(id).query(Integer.class).single()).isOne();
+            assertThat(db.sql("select count(*) from assignments where order_id=?").param(id).query(Integer.class).single()).isZero();
+        }
+        assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
+    }
+
     @Test void bulkPricingPreservesValidationAndOrderSnapshots() {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
         UUID first=UUID.randomUUID(), second=UUID.randomUUID();

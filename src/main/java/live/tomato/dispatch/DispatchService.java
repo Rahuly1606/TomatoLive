@@ -41,19 +41,26 @@ public class DispatchService {
     @Transactional
     public void search(UUID order) {
         var o=db.sql("select status,restaurant_id,pickup_lat,pickup_lng from orders where id=? for update").param(order).query().singleRow();
-        if(!"READY".equals(o.get("status")) || db.sql("""
-            select exists(select 1 from assignments where order_id=? union all select 1 from offers where order_id=? and status='PENDING')
-            """).params(order,order).query(Boolean.class).single()) return;
+        if(!"READY".equals(o.get("status"))) return;
+        // Use a fresh snapshot after the order lock. A competing worker may have
+        // committed an assignment, offer or terminal failure while we waited.
+        if(db.sql("""
+            select exists(select 1 from assignments where order_id=?
+                union all select 1 from offers where order_id=? and status='PENDING'
+                union all select 1 from failed_dispatch_jobs where order_id=?)
+            """).params(order,order,order).query(Boolean.class).single()) return;
         var ranked=locations.ranked((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
         // Demand is restaurant-local. A pending offer already consumes a potential slot.
         var selection=db.sql("""
-                with supply as materialized (
-                    select r.id,c.distance,c.rank,r.capacity-r.active-(
-                        select count(*) from offers f where f.rider_id=r.id and f.status='PENDING'
-                        and f.expires_at>statement_timestamp()) slots
+                with reserved as (
+                    select rider_id,count(*) slots from offers
+                    where status='PENDING' and expires_at>statement_timestamp() group by rider_id
+                ), supply as materialized (
+                    select r.id,c.distance,c.rank,r.capacity-r.active-coalesce(f.slots,0) slots
                     from unnest(string_to_array(?,',')::uuid[],string_to_array(?,',')::float8[])
                         with ordinality as c(id,distance,rank)
                     join riders r on r.id=c.id join accounts a on a.id=r.id
+                    left join reserved f on f.rider_id=r.id
                     where r.available and a.enabled and r.active<r.capacity
                 ), pressure as (
                     select count(*)>greatest(1,coalesce((select sum(slots) from supply where slots>0),0)) surge
@@ -100,11 +107,17 @@ public class DispatchService {
     }
     @Transactional
     public void decide(UUID rider,UUID offer,boolean accept) {
-        UUID order=db.sql("""
-            select o.id from offers f join orders o on o.id=f.order_id
+        var target=db.sql("""
+            select o.id,f.status='PENDING' and f.expires_at>clock_timestamp() live
+            from offers f join orders o on o.id=f.order_id
             where f.id=? and f.rider_id=? for update of o
-            """).params(offer,rider).query(UUID.class).optional()
+            """).params(offer,rider).query().listOfRows().stream().findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown offer"));
+        UUID order=(UUID)target.get("id");
+        // Fast rejection only. The conditional update below still checks the clock
+        // after acquiring capacity, including time spent waiting for the rider lock.
+        if(!Boolean.TRUE.equals(target.get("live")))
+            throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
         if(accept) {
             int active=db.sql("""
                 update riders set active=active+1 where id=? and available and active<capacity and exists(select 1 from accounts where id=? and enabled)
@@ -183,14 +196,22 @@ public class DispatchService {
     @Scheduled(fixedDelay=750) @Transactional
     public void expire() {
         var expired=db.sql("""
-            select o.id from orders o join offers f on f.order_id=o.id where f.status='PENDING' and f.expires_at<=clock_timestamp()
-            order by f.expires_at limit 100 for update of o skip locked
+            with due as materialized (
+                select o.id,f.id offer_id from orders o join offers f on f.order_id=o.id
+                where f.status='PENDING' and f.expires_at<=statement_timestamp()
+                order by f.expires_at,f.id limit 100 for update of o skip locked
+            ), expired as (
+                update offers f set status='EXPIRED' from due
+                where f.id=due.offer_id and f.status='PENDING' and f.expires_at<=clock_timestamp()
+                returning f.order_id
+            ), recorded as (
+                insert into dispatch_attempts(order_id,reason)
+                select order_id,'EXPIRED' from expired
+            )
+            insert into outbox(order_id,due) select order_id,now() from expired
+            on conflict(order_id) do update set due=excluded.due returning order_id
             """).query(UUID.class).list();
-        for(UUID order:expired) {
-            if(db.sql("update offers set status='EXPIRED' where order_id=? and status='PENDING' and expires_at<=clock_timestamp()").param(order).update()>0) {
-                attempt(order,"EXPIRED"); retry(order,0);
-            }
-        }
+        expired.forEach(order->logAttempt(order,"EXPIRED"));
     }
     public List<Map<String,Object>> waitForOffer(UUID rider) throws InterruptedException {
         // Register before reading so an offer cannot land between the query and the wait.
