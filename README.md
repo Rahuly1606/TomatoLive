@@ -403,12 +403,13 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 
 ## AI usage log
 
-| Stage | Assistance | Verification or limit |
-|---|---|---|
-| Development | OpenAI Codex assisted with implementation, tests, debugging and deployment configuration. | Review the [Java modules](src/main/java/live/tomato), migrations and tests alongside the [sequence diagrams](ARCHITECTURE.md). |
-| Evaluation | Codex ran simulated orders, signed mock webhooks, exercised delivery and adjusted client pacing and GPS timing. | The [timed results](docs/render-dispatch.md) preserve misses and passes. The four-order review script checks live behavior independently. |
-| Documentation | Codex prepared the walkthrough, setup helper and trade-off notes from source and observed runs. | The guide distinguishes live checks from local instructions. |
-| Runtime | Optional Groq or OpenAI tool selection. | The backend checks ownership and formats order facts. Ordering, dispatch, payment and tracking work without AI. |
+**Manual testing.** I used Swagger to browse restaurants, check menu items and place an order. During testing, I reported a `409 Restaurant unavailable` response when the request still contained Swagger’s example IDs. I later placed an order successfully. The [walkthrough](#walk-through-one-order) now shows where to find both IDs. I also tested the support endpoint in Swagger and reported a `403` response for investigation.
+
+**Performance testing.** I asked for separate counts of orders assigned within two minutes and orders eventually delivered. My acceptance criterion was five consecutive runs on free Render with all 300 orders assigned by the deadline, using 100 moving riders and a 110-second arrival window. The [results](docs/render-dispatch.md) include both missed deadlines and passing runs.
+
+**AI-assisted development.** I used OpenAI Codex to help implement the [backend](src/main/java/live/tomato), write regression tests, investigate errors I reported and configure deployment. Codex also ran the automated simulations, checked database records and helped prepare the [review script](simulator/review.py), setup instructions and [architecture notes](ARCHITECTURE.md).
+
+**AI in the application.** Groq or OpenAI can select a read-only tool for a support question. The backend checks order ownership and builds the answer from stored facts. If the provider is unavailable, support falls back to a local summary. Ordering, payment, dispatch and tracking run independently of the model.
 
 ## Project map
 
