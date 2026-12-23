@@ -101,6 +101,16 @@ The runner uses 100 riders with capacity two, five-second GPS cycles, three-seco
 
 For container telemetry on Windows, run `./simulator/sample-resources.ps1` from the project root in a second shell during actor setup. It writes timestamped Docker CPU and memory readings to `reports/resources-*.csv`. Compare samples within the JSON stage timestamps to exclude actor provisioning. Back-to-back runs at the same coordinates can briefly dispatch to previous riders until their last GPS updates expire.
 
+### Timed rider assignment
+
+Use an isolated evaluation instance. This run creates one warm-up order followed by 300 orders for 100 riders. It schedules arrivals over the first 110 seconds of a 120-second window. The remaining ten seconds are inside the deadline. The simulator waits for deliveries afterward and counts late acceptances separately.
+
+```sh
+python -u simulator/run.py --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --peak-issue-seconds 110 --order-workers 48 --wait-for-offers
+```
+
+The rate parameters select 300 orders (21,600 / 86,400 × 10 × 120). The optional `--wait-for-offers` flag uses one waiting GET per rider. Omit it to compare ordinary polling. With `--peak-issue-seconds`, the peak stage requires all acceptance responses within the window, along with completed deliveries and clean audits. The client clock includes network delay. This is a project simulation, and the organizer controls the official workload.
+
 ### Local result for 50,000 orders per day
 
 The December 22 evaluation completed all 453 scheduled orders. The corrected run used the two default windows. An earlier attempt stopped during report aggregation and is excluded.

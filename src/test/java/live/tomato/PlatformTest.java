@@ -306,6 +306,21 @@ class PlatformTest {
             .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void waitingRiderReceivesCommittedOffer() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Test',-47,40,true)").param(shop).update();
+        UUID rider=fixtureRider(true,-47), order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        try(var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var response=workers.submit(()->dispatch.waitForOffer(rider));
+            assertThat(dispatch.pending(rider)).isEmpty();
+            dispatch.search(order);
+            var offers=response.get(6,java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(offers).hasSize(1);
+            assertThat(offers.getFirst().get("order_id")).isEqualTo(order);
+            assertThat(dispatch.waitForOffer(rider)).isEqualTo(offers);
+        }
+    }
+
     @Test void duplicateWorkersAndOfflineAcceptance(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) throws Exception {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
         db.sql("insert into restaurants values(?,'Test',-50,40,true)").param(shop).update();

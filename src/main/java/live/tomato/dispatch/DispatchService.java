@@ -1,5 +1,10 @@
 package live.tomato.dispatch;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import live.tomato.rider.Locations;
 import static live.tomato.tracking.TrackingService.distance;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,6 +18,7 @@ import static org.springframework.http.HttpStatus.*;
 public class DispatchService {
     final JdbcClient db;
     final Locations locations;
+    private final Map<UUID,CountDownLatch> waiting=new ConcurrentHashMap<>();
     DispatchService(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
     private void retry(UUID order,int seconds) {
         // A fast consumer can finish before the relay removes the original outbox row.
@@ -77,6 +83,12 @@ public class DispatchService {
             insert into notifications(user_id,order_id,kind) select rider_id,order_id,'NEW_OFFER' from offered
             """).params(UUID.randomUUID(),order,rider).update()==1) {
             attempt(order,"OFFERED",surge);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    var listener=waiting.get(rider);
+                    if(listener!=null) listener.countDown();
+                }
+            });
             return;
         }
         attempt(order,"NO_ELIGIBLE_RIDER",surge);
@@ -165,6 +177,19 @@ public class DispatchService {
             if(db.sql("update offers set status='EXPIRED' where order_id=? and status='PENDING' and expires_at<=clock_timestamp()").param(order).update()>0) {
                 attempt(order,"EXPIRED"); retry(order,0);
             }
+        }
+    }
+    public List<Map<String,Object>> waitForOffer(UUID rider) throws InterruptedException {
+        // Register before reading so an offer cannot land between the query and the wait.
+        var listener=new CountDownLatch(1);
+        if(waiting.putIfAbsent(rider,listener)!=null) return pending(rider);
+        try {
+            var offers=pending(rider);
+            if(!offers.isEmpty()) return offers;
+            listener.await(15,TimeUnit.SECONDS);
+            return pending(rider);
+        } finally {
+            waiting.remove(rider,listener);
         }
     }
     public List<Map<String,Object>> pending(UUID rider) {

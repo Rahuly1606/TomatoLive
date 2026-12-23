@@ -162,6 +162,10 @@ Swagger lists the request schemas and methods. The included Postman collection d
 
 Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
 
+### Receive offers without repeated polling
+
+`GET /api/riders/{id}/offers` still returns immediately. With `?waitForOffer=true`, a rider can leave one request open for up to 15 seconds. The server checks pending offers before waiting and reads them again when a new offer commits or the wait expires. A second concurrent request for the same rider returns immediately. The wake-up signal is local to one application instance. PostgreSQL remains authoritative across restarts and instances.
+
 ## Verify batching and surge
 
 Use an isolated test area with one available rider of capacity two. Create two paid orders from the same restaurant, with destinations 500 m and 1 km north of pickup. Mark both ready and accept each offer before picking either up.
@@ -214,7 +218,7 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 | GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `openai/gpt-oss-20b` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
-| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20 |
+| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 4 and 10. |
 
 ## Load test results
 

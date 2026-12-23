@@ -29,9 +29,15 @@ parser.add_argument("--daily-target", type=int, help="Run paced average and peak
 parser.add_argument("--endurance", action="store_true", help="Spread --orders over 24 hours with renewable sessions")
 parser.add_argument("--average-seconds", type=int, default=180)
 parser.add_argument("--peak-seconds", type=int, default=120)
+parser.add_argument("--peak-issue-seconds", type=int, help="Spread peak arrivals over this part of the measurement window")
+parser.add_argument("--wait-for-offers", action="store_true", help="Use one long poll per rider in paced tests")
 parser.add_argument("--peak-multiplier", type=float, default=5)
 parser.add_argument("--order-workers", type=int, default=12, help="Concurrent order workflows in paced stages")
 args = parser.parse_args()
+if args.wait_for_offers and (not args.daily_target or not 1 <= args.riders <= 100):
+    parser.error("Offer waits require a paced run with 1 to 100 riders")
+if args.peak_issue_seconds is not None and (not args.daily_target or not 1 <= args.peak_issue_seconds <= args.peak_seconds):
+    parser.error("Peak arrivals must fit inside the paced measurement window")
 if args.verify_tracking:
     if args.daily_target or args.endurance:
         parser.error("Tracking verification runs separately")
@@ -65,7 +71,7 @@ if not secret:
 base = args.url.rstrip("/")
 if args.keep_alive:
     import urllib3
-    http_pool = urllib3.PoolManager(maxsize=48)
+    http_pool = urllib3.PoolManager(maxsize=48 + args.riders if args.wait_for_offers else 48)
 center = {"lat": 16.5062, "lng": 80.6480}
 if args.endurance:
     center = {"lat": 17.385, "lng": 78.4867}
@@ -184,7 +190,8 @@ def track_once(oid):
 
 def poll(rider):
     path = f"/api/riders/{rider['id']}/offers"
-    for offer in api("GET", path, token=rider["token"])["offers"]:
+    query = "?waitForOffer=true" if args.wait_for_offers else ""
+    for offer in api("GET", path + query, token=rider["token"])["offers"]:
         fid, oid = offer["offer_id"], offer["order_id"]
         if oid not in ready or fid in ignored:
             continue
@@ -211,6 +218,8 @@ def poll(rider):
         with lock:
             assert oid not in assigned, "Order assigned twice"
             assigned[oid] = rider["id"]
+            if oid in timing:
+                timing[oid]["accepted"] = time.monotonic()
             assignment_times.append(time.monotonic() - ready[oid])
         delivery_pool.submit(complete_delivery, rider, oid, endpoint)
 
@@ -256,9 +265,22 @@ def distribution(values):
     return {f"p{p}": round(ordered[math.ceil(len(ordered)*p/100)-1], 4) if ordered else None
             for p in (50, 95, 99)}
 
+def wait_for_offers(rider):
+    while not stop.is_set():
+        try:
+            poll(rider)
+        except Exception as exc:
+            errors.append(repr(exc))
+            stop.wait(1)
+        # An intentionally ignored offer stays visible until its expiry.
+        stop.wait(.25)
+
 def poll_continuously():
     global delivery_pool
     with futures.ThreadPoolExecutor(10) as delivery_pool:
+        if args.wait_for_offers:
+            batch(wait_for_offers, riders, len(riders))
+            return
         while not stop.is_set():
             start = time.monotonic()
             batch(poll, riders, 16)
@@ -268,6 +290,7 @@ def paced_stage(label, seconds, rate):
     before = set(placed)
     error_offset = len(errors)
     count = math.ceil(seconds * rate)
+    issue_seconds = (args.peak_issue_seconds or seconds) if label == "peak" else seconds
     started_utc = clock()
     start = time.monotonic()
     end = start + seconds
@@ -275,7 +298,7 @@ def paced_stage(label, seconds, rate):
     with futures.ThreadPoolExecutor(args.order_workers) as pool:
         tasks = []
         for i in range(count):
-            due = start + i / rate
+            due = start + i / rate * (issue_seconds / seconds)
             time.sleep(max(0, due - time.monotonic()))
             tasks.append(pool.submit(place, i, due))
         for task in tasks:
@@ -296,7 +319,9 @@ def paced_stage(label, seconds, rate):
     on_time = sum(s["delivered"] <= end for s in completions)
     audit = api("POST", "/api/eval/report", {"orders":sorted(ids)}, actors["customers"][0]["token"]) if ids else {}
     result = dict(stage=label, started_utc=started_utc, finished_utc=clock(), target_orders_per_second=rate, window_seconds=seconds, scheduled=count,
-                  created=len(ids), created_in_window=sum(s["created"] <= end for s in samples),
+                  issue_seconds=issue_seconds, created=len(ids), created_in_window=sum(s["created"] <= end for s in samples),
+                  accepted_by_client_in_window=sum(s.get("accepted", math.inf) <= end for s in samples),
+                  last_accept_response=max((s["accepted"]-start for s in samples if "accepted" in s), default=None),
                   paid=len(ids & paid), ready=len(ids & ready.keys()), assigned=len(ids & assigned.keys()),
                   delivered=len(completions), delivered_in_window=on_time, outstanding_at_window_end=count-on_time,
                   delivered_per_second_in_window=on_time/seconds, drain_seconds=round(finished-end,3),
@@ -307,6 +332,8 @@ def paced_stage(label, seconds, rate):
     result["passed"] = (count == len(ids) == len(completions) and result["created_in_window"] >= count-1
                         and not result["unexpected_errors"] and all(audit.get(k)==0 for k in
                         ("capacity_violations", "duplicate_assignments", "queue_processing_failures")))
+    if label == "peak" and args.peak_issue_seconds is not None:
+        result["passed"] = result["passed"] and result["accepted_by_client_in_window"] == count
     print(json.dumps(result), flush=True)
     return result
 
@@ -431,7 +458,8 @@ if args.daily_target is not None:
         mover.join()
         poller.join()
     report = dict(daily_target=args.daily_target, riders=args.riders, restaurants=args.restaurants,
-                  customers=args.customers, gps_interval_seconds=5, poll_interval_seconds=3, stages=stages,
+                  customers=args.customers, gps_interval_seconds=5, poll_interval_seconds=None if args.wait_for_offers else 3,
+                  wait_for_offers=args.wait_for_offers, stages=stages,
                   duplicate_acceptances_prevented=duplicate_prevented, sse_snapshots=sse_samples, errors=errors[:20],
                   passed=not errors and all(s["passed"] for s in stages))
     Path("reports").mkdir(exist_ok=True)
