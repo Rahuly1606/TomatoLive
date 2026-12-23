@@ -33,6 +33,9 @@ public class DispatchService {
     }
     private void attempt(UUID order,String reason,boolean surge) {
         db.sql("insert into dispatch_attempts(order_id,reason,surge) values(?,?,?)").params(order,reason,surge).update();
+        logAttempt(order,reason);
+    }
+    private void logAttempt(UUID order,String reason) {
         org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("result",reason).log("Dispatch attempt");
     }
     @Transactional
@@ -41,7 +44,7 @@ public class DispatchService {
         if(!"READY".equals(o.get("status")) || db.sql("""
             select exists(select 1 from assignments where order_id=? union all select 1 from offers where order_id=? and status='PENDING')
             """).params(order,order).query(Boolean.class).single()) return;
-        var ranked=locations.candidates((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
+        var ranked=locations.ranked((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
         // Demand is restaurant-local. A pending offer already consumes a potential slot.
         var selection=db.sql("""
                 with supply as materialized (
@@ -66,8 +69,7 @@ public class DispatchService {
                     order by s.distance, case when p.surge then s.slots end desc,s.rank
                     limit 1 for update of r skip locked
                 ) rider from pressure p
-                """).params(String.join(",",ranked.stream().map(Locations.Candidate::id).toList()),
-                    String.join(",",ranked.stream().map(Locations.Candidate::distanceKm).toList()),
+                """).params(ranked.ids(),ranked.distances(),
                     o.get("restaurant_id"),order).query().singleRow();
         UUID rider=(UUID)selection.get("rider");
         boolean surge=(boolean)selection.get("surge");
@@ -79,10 +81,12 @@ public class DispatchService {
                     and r.active+(select count(*) from offers where rider_id=r.id and status='PENDING'
                         and expires_at>clock_timestamp())<r.capacity
                 returning rider_id,order_id
+            ), recorded as (
+                insert into dispatch_attempts(order_id,reason,surge) select order_id,'OFFERED',? from offered
             )
             insert into notifications(user_id,order_id,kind) select rider_id,order_id,'NEW_OFFER' from offered
-            """).params(UUID.randomUUID(),order,rider).update()==1) {
-            attempt(order,"OFFERED",surge);
+            """).params(UUID.randomUUID(),order,rider,surge).update()==1) {
+            logAttempt(order,"OFFERED");
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() {
                     var listener=waiting.get(rider);
@@ -106,20 +110,28 @@ public class DispatchService {
                 update riders set active=active+1 where id=? and available and active<capacity and exists(select 1 from accounts where id=? and enabled)
                 """).params(rider,rider).update();
             if(reserved==0 || locations.latest(rider).isEmpty()) throw new ResponseStatusException(CONFLICT,"Rider offline or capacity exhausted");
-        }
-        if(db.sql("update offers set status=? where id=? and status='PENDING' and expires_at>clock_timestamp()")
-            .params(accept?"ACCEPTED":"REJECTED",offer).update()!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
-        if(accept) {
-            db.sql("""
-                with assigned as (
-                    insert into assignments(order_id,rider_id) values(?,?) returning order_id
+            int changed=db.sql("""
+                with accepted as (
+                    update offers set status='ACCEPTED'
+                    where id=? and status='PENDING' and expires_at>clock_timestamp()
+                    returning order_id,rider_id
+                ), assigned as (
+                    insert into assignments(order_id,rider_id) select order_id,rider_id from accepted returning order_id
+                ), recorded as (
+                    insert into dispatch_attempts(order_id,reason) select order_id,'ASSIGNED' from assigned
                 )
                 insert into notifications(user_id,order_id,kind)
                 select o.customer_id,o.id,'RIDER_ASSIGNED' from orders o join assigned a on a.order_id=o.id
-                """).params(order,rider).update();
+                """).param(offer).update();
+            if(changed!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
             pairAtPickup(order,rider);
-        } else retry(order,0);
-        attempt(order,accept?"ASSIGNED":"REJECTED");
+            logAttempt(order,"ASSIGNED");
+        } else {
+            if(db.sql("update offers set status='REJECTED' where id=? and status='PENDING' and expires_at>clock_timestamp()")
+                .param(offer).update()!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
+            retry(order,0);
+            attempt(order,"REJECTED");
+        }
     }
     private record Pair(UUID first,UUID second,double extraKm) {}
     // Acceptance already holds the rider lock. Skip pickups being changed by another transaction.

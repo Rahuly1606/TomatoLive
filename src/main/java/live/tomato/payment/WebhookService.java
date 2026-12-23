@@ -54,15 +54,22 @@ public class WebhookService {
         long total=db.sql("select total from orders where id=? for update").param(order).query(Long.class).optional()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
         if(total!=amount.longValue()) throw new ResponseStatusException(CONFLICT,"Payment amount mismatch");
-        int inserted=db.sql("insert into webhook_events(id,order_id,payload) values(?,?,cast(? as jsonb)) on conflict do nothing")
-            .params(id,order,event.toString()).update();
-        if(inserted==0) {
+        boolean inserted=db.sql("""
+            with received as (
+                insert into webhook_events(id,order_id,payload) values(?,?,cast(? as jsonb))
+                on conflict do nothing returning id,order_id
+            ), applied as (
+                update payments p set status=?,event_id=r.id from received r
+                where p.order_id=r.order_id and p.status<>'SUCCEEDED'
+            )
+            select exists(select 1 from received)
+            """).params(id,order,event.toString(),type.equals("payment.succeeded")?"SUCCEEDED":"FAILED")
+            .query(Boolean.class).single();
+        if(!inserted) {
             if(!db.sql("select payload=cast(? as jsonb) from webhook_events where id=?").params(event.toString(),id).query(Boolean.class).single())
                 throw new ResponseStatusException(CONFLICT,"Event identifier reused");
             return;
         }
-        db.sql("update payments set status=?,event_id=? where order_id=? and status<>'SUCCEEDED'")
-            .params(type.equals("payment.succeeded")?"SUCCEEDED":"FAILED",id,order).update();
         org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("type",type).log("Payment webhook processed");
     }
 }

@@ -47,26 +47,34 @@ public class Locations {
     }
     private static final DefaultRedisScript<List> NEARBY=new DefaultRedisScript<>("""
         local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',ARGV[3],'km','ASC','WITHDIST')
-        local fresh={}
+        local ids,distances={},{}
         for _,entry in ipairs(ranked) do
           local id=entry[1]
           if redis.call('EXISTS','location:'..id)==1 then
-            table.insert(fresh,id)
-            table.insert(fresh,entry[2])
+            table.insert(ids,id)
+            table.insert(distances,entry[2])
           else redis.call('ZREM',KEYS[1],id) end
         end
-        return fresh
+        return {table.concat(ids,','),table.concat(distances,',')}
         """,List.class);
     public List<String> nearby(double lat,double lng) {
-        return candidates(lat,lng).stream().map(Candidate::id).toList();
+        String ids=ranked(lat,lng).ids();
+        return ids.isEmpty()?List.of():List.of(ids.split(","));
+    }
+    // Return two aligned columns for the PostgreSQL unnest query in distance order.
+    public record Ranked(String ids,String distances) {}
+    public Ranked ranked(double lat,double lng) {
+        List<?> columns=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm));
+        if(columns==null || columns.isEmpty()) return new Ranked("","");
+        return new Ranked(columns.get(0).toString(),columns.get(1).toString());
     }
     public record Candidate(String id,String distanceKm) {}
     public List<Candidate> candidates(double lat,double lng) {
-        List<?> members=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm));
-        if(members==null) return List.of();
-        var result=new ArrayList<Candidate>(members.size()/2);
-        for(int i=0;i<members.size();i+=2)
-            result.add(new Candidate(members.get(i).toString(),members.get(i+1).toString()));
+        Ranked columns=ranked(lat,lng);
+        if(columns.ids().isEmpty()) return List.of();
+        String[] ids=columns.ids().split(","), distances=columns.distances().split(",");
+        var result=new ArrayList<Candidate>(ids.length);
+        for(int i=0;i<ids.length;i++) result.add(new Candidate(ids[i],distances[i]));
         return result;
     }
 }

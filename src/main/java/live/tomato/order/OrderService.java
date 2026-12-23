@@ -64,7 +64,7 @@ public class OrderService {
     }
     @Transactional
     public void change(Actor actor,UUID id,Change change) {
-        var o=db.sql("select * from orders where id=? for update").param(id).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
+        var o=db.sql("select status,customer_id,restaurant_id from orders where id=? for update").param(id).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
         String old=(String)o.get("status"), next=change.status;
         boolean valid=switch(next) {
             case "ACCEPTED","READY" -> {
