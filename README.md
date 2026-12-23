@@ -403,11 +403,11 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 
 ## AI usage log
 
-**Manual testing.** I used Swagger to browse restaurants, check menu items and place an order. During testing, I reported a `409 Restaurant unavailable` response when the request still contained Swagger’s example IDs. I later placed an order successfully. The [walkthrough](#walk-through-one-order) now shows where to find both IDs. I also tested the support endpoint in Swagger and reported a `403` response for investigation.
+**Manual testing.** Manual checks in Swagger covered restaurant discovery, menu selection, order placement and customer support. Testing revealed that Swagger’s example IDs could trigger a `409 Restaurant unavailable` response. The [walkthrough](#walk-through-one-order) now explains how to select valid restaurant and menu item IDs.
 
-**Performance testing.** I asked for separate counts of orders assigned within two minutes and orders eventually delivered. My acceptance criterion was five consecutive runs on free Render with all 300 orders assigned by the deadline, using 100 moving riders and a 110-second arrival window. The [results](docs/render-dispatch.md) include both missed deadlines and passing runs.
+**Performance testing.** The project’s acceptance criterion required five consecutive runs on free Render, each with 100 moving riders and 300 orders arriving over 110 seconds. Every order had to be assigned within two minutes of the start of each run. The [results](docs/render-dispatch.md) distinguish on-time assignments from eventual deliveries and include both failed and passing runs.
 
-**AI-assisted development.** I used OpenAI Codex to help implement the [backend](src/main/java/live/tomato), write regression tests, investigate errors I reported and configure deployment. Codex also ran the automated simulations, checked database records and helped prepare the [review script](simulator/review.py), setup instructions and [architecture notes](ARCHITECTURE.md).
+**AI-assisted development.** OpenAI Codex assisted with [backend implementation](src/main/java/live/tomato), regression tests, investigation of reported errors and deployment configuration. Codex also ran the simulations, checked results against database records and helped prepare the [review script](simulator/review.py), setup instructions and [architecture notes](ARCHITECTURE.md).
 
 **AI in the application.** Groq or OpenAI can select a read-only tool for a support question. The backend checks order ownership and builds the answer from stored facts. If the provider is unavailable, support falls back to a local summary. Ordering, payment, dispatch and tracking run independently of the model.
 
