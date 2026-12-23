@@ -115,6 +115,26 @@ The [Render timing report](docs/render-assignment.json) records a 90-second arri
 
 Results depend on arrival timing and polling mode. With arrivals spread over 110 seconds, the long-poll run assigned 255 by the deadline and a conventional polling run on the preceding build assigned 224. The successful run does not establish a guarantee for other traffic patterns.
 
+### 110-second arrival comparison
+
+The [five Render runs](docs/render-assignment-110.json) used 100 riders, 300 orders spread over 110 seconds, a separate warm-up order and the same 120-second assignment deadline. To reproduce the final run on an isolated evaluation instance, use
+
+```sh
+python -u simulator/run.py --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --peak-issue-seconds 110 --order-workers 48 --wait-for-offers --parallel-replay
+```
+
+By default each customer checks an idempotent retry before starting payment. With `--parallel-replay`, the client submits the same check alongside payment and requires all 300 matching responses. Both modes require explicit rider acceptance.
+
+| Backend | Replay | Client acceptances by 120 s | Neon assignments by 120 s | Last Neon assignment (s) |
+|---|---|---:|---:|---:|
+| 5b6f877 | Sequential | 281 | 280 | 124.30 |
+| 32fd0b4 | Sequential | 298 | 297 | 121.12 |
+| 32fd0b4 | Sequential | 285 | 284 | 122.82 |
+| 32fd0b4 | Parallel | 300 | 299 | 120.33 |
+| 32fd0b4 | Parallel | 300 | 300 | 119.53 |
+
+The independent database audit matched each run's order IDs and compared PostgreSQL assignment timestamps to the client UTC start. The simulator measures elapsed time on a monotonic clock. Small clock offsets can change near-deadline counts. Only the last run passed both checks, with 93 distinct riders receiving orders. All deliveries eventually finished. The results show a narrow margin and do not establish repeatable performance on the free instance.
+
 ### Local result for 50,000 orders per day
 
 The December 22 evaluation completed all 453 scheduled orders. The corrected run used the two default windows. An earlier attempt stopped during report aggregation and is excluded.

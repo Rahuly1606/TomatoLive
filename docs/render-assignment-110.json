@@ -1,0 +1,220 @@
+{
+  "runs": [
+    {
+      "backend": "5b6f87785edaecfef27f848a992954f8d167877f",
+      "parallel_replay": false,
+      "client_accepted_in_window": 281,
+      "last_client_response": 124.20300000000861,
+      "neon": {
+        "orders": 300,
+        "customers": 100,
+        "restaurants": 10,
+        "assigned": 300,
+        "assigned_in_120": 280,
+        "delivered_in_120": 120,
+        "last_assignment_seconds": 124.303202,
+        "distinct_riders": 96,
+        "assigned_to_test_cohort": 300,
+        "created_before_start": 0,
+        "start": "2026-12-23T08:25:00.618799+00:00"
+      },
+      "passed_both": false
+    },
+    {
+      "backend": "32fd0b41138c36ebaba06397570cf6566c430216",
+      "parallel_replay": false,
+      "client_accepted_in_window": 298,
+      "last_client_response": 120.98500000001513,
+      "neon": {
+        "orders": 300,
+        "customers": 100,
+        "restaurants": 10,
+        "assigned": 300,
+        "assigned_in_120": 297,
+        "delivered_in_120": 137,
+        "last_assignment_seconds": 121.115839,
+        "distinct_riders": 96,
+        "assigned_to_test_cohort": 300,
+        "created_before_start": 0,
+        "start": "2026-12-23T08:34:17.668509+00:00"
+      },
+      "passed_both": false
+    },
+    {
+      "backend": "32fd0b41138c36ebaba06397570cf6566c430216",
+      "parallel_replay": false,
+      "client_accepted_in_window": 285,
+      "last_client_response": 122.73400000002584,
+      "neon": {
+        "orders": 300,
+        "customers": 100,
+        "restaurants": 10,
+        "assigned": 300,
+        "assigned_in_120": 284,
+        "delivered_in_120": 155,
+        "last_assignment_seconds": 122.820778,
+        "distinct_riders": 89,
+        "assigned_to_test_cohort": 300,
+        "created_before_start": 0,
+        "start": "2026-12-23T08:39:07.863623+00:00"
+      },
+      "passed_both": false
+    },
+    {
+      "backend": "32fd0b41138c36ebaba06397570cf6566c430216",
+      "parallel_replay": true,
+      "client_accepted_in_window": 300,
+      "last_client_response": 119.90599999998813,
+      "neon": {
+        "orders": 300,
+        "customers": 100,
+        "restaurants": 10,
+        "assigned": 300,
+        "assigned_in_120": 299,
+        "delivered_in_120": 165,
+        "last_assignment_seconds": 120.327987,
+        "distinct_riders": 89,
+        "assigned_to_test_cohort": 300,
+        "created_before_start": 0,
+        "start": "2026-12-23T08:43:59.457790+00:00"
+      },
+      "passed_both": false
+    },
+    {
+      "backend": "32fd0b41138c36ebaba06397570cf6566c430216",
+      "parallel_replay": true,
+      "client_accepted_in_window": 300,
+      "last_client_response": 119.43799999999464,
+      "neon": {
+        "orders": 300,
+        "customers": 100,
+        "restaurants": 10,
+        "assigned": 300,
+        "assigned_in_120": 300,
+        "delivered_in_120": 171,
+        "last_assignment_seconds": 119.530415,
+        "distinct_riders": 93,
+        "assigned_to_test_cohort": 300,
+        "created_before_start": 0,
+        "start": "2026-12-23T08:48:32.053672+00:00"
+      },
+      "passed_both": true
+    }
+  ],
+  "final_client_report": {
+    "daily_target": 21600,
+    "riders": 100,
+    "restaurants": 10,
+    "customers": 100,
+    "gps_interval_seconds": 5,
+    "poll_interval_seconds": null,
+    "wait_for_offers": true,
+    "parallel_replay": true,
+    "stages": [
+      {
+        "stage": "daily_average",
+        "started_utc": "2026-12-23T08:47:53.985349+00:00",
+        "finished_utc": "2026-12-23T08:48:32.052681+00:00",
+        "target_orders_per_second": 0.25,
+        "window_seconds": 4,
+        "scheduled": 1,
+        "issue_seconds": 4,
+        "created": 1,
+        "created_in_window": 1,
+        "accepted_by_client_in_window": 0,
+        "last_accept_response": 35.26500000001397,
+        "paid": 1,
+        "ready": 1,
+        "assigned": 1,
+        "delivered": 1,
+        "delivered_in_window": 0,
+        "outstanding_at_window_end": 1,
+        "delivered_per_second_in_window": 0.0,
+        "drain_seconds": 33.578,
+        "create_latency_seconds": {
+          "p50": 1.187,
+          "p95": 1.187,
+          "p99": 1.187
+        },
+        "launch_lag_seconds": {
+          "p50": 0.094,
+          "p95": 0.094,
+          "p99": 0.094
+        },
+        "lifecycle_seconds": {
+          "p50": 37.484,
+          "p95": 37.484,
+          "p99": 37.484
+        },
+        "unexpected_errors": 0,
+        "audit": {
+          "capacity_violations": 0,
+          "duplicate_assignments": 0,
+          "expired_offers": 1,
+          "rejected_offers": 1,
+          "mean_dispatch_seconds": 0.185561,
+          "mean_assignment_seconds": 31.093613,
+          "queue_processing_failures": 0
+        },
+        "passed": true,
+        "verified_replays": 1
+      },
+      {
+        "stage": "peak",
+        "started_utc": "2026-12-23T08:48:32.053672+00:00",
+        "finished_utc": "2026-12-23T08:50:58.946228+00:00",
+        "target_orders_per_second": 2.5,
+        "window_seconds": 120,
+        "scheduled": 300,
+        "issue_seconds": 110,
+        "created": 300,
+        "created_in_window": 300,
+        "accepted_by_client_in_window": 300,
+        "last_accept_response": 119.43799999999464,
+        "paid": 300,
+        "ready": 300,
+        "assigned": 300,
+        "delivered": 300,
+        "delivered_in_window": 170,
+        "outstanding_at_window_end": 130,
+        "delivered_per_second_in_window": 1.4166666666666667,
+        "drain_seconds": 26.297,
+        "create_latency_seconds": {
+          "p50": 1.563,
+          "p95": 4.343,
+          "p99": 6.5
+        },
+        "launch_lag_seconds": {
+          "p50": 0.0,
+          "p95": 0.0107,
+          "p99": 0.0137
+        },
+        "lifecycle_seconds": {
+          "p50": 43.1887,
+          "p95": 59.444,
+          "p99": 62.297
+        },
+        "unexpected_errors": 0,
+        "audit": {
+          "capacity_violations": 0,
+          "duplicate_assignments": 0,
+          "expired_offers": 0,
+          "rejected_offers": 0,
+          "mean_dispatch_seconds": 2.3531231333333333,
+          "mean_assignment_seconds": 5.146199663333333,
+          "queue_processing_failures": 0
+        },
+        "passed": true,
+        "verified_replays": 300
+      }
+    ],
+    "duplicate_acceptances_prevented": 301,
+    "sse_snapshots": 3,
+    "errors": [],
+    "passed": true,
+    "order_workers": 48,
+    "keep_alive": true,
+    "target_url": "https://tomatolive-rahuly1606.onrender.com",
+    "sha": "32fd0b41138c36ebaba06397570cf6566c430216"
+  }
+}

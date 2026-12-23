@@ -4,6 +4,7 @@ import concurrent.futures as futures
 import datetime as dt
 import hashlib
 import hmac
+from http.client import HTTPMessage
 import json
 import math
 import os
@@ -31,9 +32,12 @@ parser.add_argument("--average-seconds", type=int, default=180)
 parser.add_argument("--peak-seconds", type=int, default=120)
 parser.add_argument("--peak-issue-seconds", type=int, help="Spread peak arrivals over this part of the measurement window")
 parser.add_argument("--wait-for-offers", action="store_true", help="Use one long poll per rider in paced tests")
+parser.add_argument("--parallel-replay", action="store_true", help="In paced stages, verify each idempotent replay alongside payment")
 parser.add_argument("--peak-multiplier", type=float, default=5)
 parser.add_argument("--order-workers", type=int, default=12, help="Concurrent order workflows in paced stages")
 args = parser.parse_args()
+if args.parallel_replay and not args.daily_target:
+    parser.error("Parallel replay requires a paced run")
 if args.wait_for_offers and (not args.daily_target or not 1 <= args.riders <= 100):
     parser.error("Offer waits require a paced run with 1 to 100 riders")
 if args.peak_issue_seconds is not None and (not args.daily_target or not 1 <= args.peak_issue_seconds <= args.peak_seconds):
@@ -61,7 +65,7 @@ if args.daily_target is not None:
         parser.error("Target, stage durations and multiplier must be positive")
     if math.ceil(args.daily_target / 86400 * max(args.average_seconds, args.peak_seconds * args.peak_multiplier)) > 1000:
         parser.error("The evaluation audit supports up to 1000 orders per stage")
-secret = os.environ.get("PAYMENT_WEBHOOK_SECRET")
+secret = os.environ.get("PAYMENT_WEBHOOK_SECRET", "")
 if not secret:
     for line in Path(".env").read_text().splitlines():
         if line.startswith("PAYMENT_WEBHOOK_SECRET="):
@@ -109,7 +113,10 @@ def api(method, path, data=None, token=None, headers=None, timeout=30):
                 reason = json.loads(response.data)["message"]
             except (ValueError, TypeError, KeyError):
                 reason = response.reason
-            raise urllib.error.HTTPError(base + path, response.status, f"{method} {path}: {reason}", response.headers, None)
+            error_headers = HTTPMessage()
+            for name, value in response.headers.items():
+                error_headers[name] = value
+            raise urllib.error.HTTPError(base + path, response.status, f"{method} {path}: {reason}", error_headers, None)
         return json.loads(response.data) if response.data else None
     req = urllib.request.Request(base + path, raw, headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -153,7 +160,7 @@ def move():
                     errors.append(str(exc))
             stop.wait(max(0, 5 - (time.monotonic() - start)))
 
-def place(i, scheduled=None):
+def place(i, scheduled=None, submit_replay=None):
     started = time.monotonic()
     customer = actors["customers"][i % args.customers]
     restaurant = actors["restaurants"][i % args.restaurants]
@@ -166,7 +173,14 @@ def place(i, scheduled=None):
         placed[oid] = customer
         if scheduled is not None:
             timing[oid] = {"scheduled": scheduled, "started": started, "created": time.monotonic()}
-    assert api("POST", "/api/orders", body, customer["token"], key) == order
+    def check_replay():
+        if api("POST", "/api/orders", body, customer["token"], key) != order:
+            raise AssertionError("Idempotent retry returned a different order")
+
+    if submit_replay is None:
+        check_replay()
+    else:
+        submit_replay(check_replay)
     event = json.dumps({"id": str(uuid.uuid4()), "type": "payment.succeeded",
                         "data": {"order_id": oid, "amount": order["total"]}}).encode()
     ts = str(int(time.time()))
@@ -187,6 +201,8 @@ def track_once(oid):
     with urllib.request.urlopen(req, timeout=10) as response:
         assert response.readline().strip() == b"event: snapshot"
         assert json.loads(response.readline().decode().removeprefix("data: "))["order_id"] == oid
+
+delivery_pool: futures.ThreadPoolExecutor
 
 def poll(rider):
     path = f"/api/riders/{rider['id']}/offers"
@@ -297,15 +313,28 @@ def paced_stage(label, seconds, rate):
     start = time.monotonic()
     end = start + seconds
     print(f"{label}: scheduling {count} orders over {seconds}s", flush=True)
-    with futures.ThreadPoolExecutor(args.order_workers) as pool:
+    with futures.ThreadPoolExecutor(args.order_workers) as pool, futures.ThreadPoolExecutor(8) as replay_pool:
+        replay_tasks: list[futures.Future] = []
+        def submit_replay(check):
+            with lock:
+                replay_tasks.append(replay_pool.submit(check))
+
+        replays = submit_replay if args.parallel_replay else None
         tasks = []
         for i in range(count):
             due = start + i / rate * (issue_seconds / seconds)
             time.sleep(max(0, due - time.monotonic()))
-            tasks.append(pool.submit(place, i, due))
+            tasks.append(pool.submit(place, i, due, replays))
         for task in tasks:
             try:
                 task.result()
+            except Exception as exc:
+                errors.append(repr(exc))
+        verified_replays = 0
+        for task in replay_tasks:
+            try:
+                task.result()
+                verified_replays += 1
             except Exception as exc:
                 errors.append(repr(exc))
     time.sleep(max(0, end - time.monotonic()))
@@ -334,6 +363,9 @@ def paced_stage(label, seconds, rate):
     result["passed"] = (count == len(ids) == len(completions) and result["created_in_window"] >= count-1
                         and not result["unexpected_errors"] and all(audit.get(k)==0 for k in
                         ("capacity_violations", "duplicate_assignments", "queue_processing_failures")))
+    if args.parallel_replay:
+        result["verified_replays"] = verified_replays
+        result["passed"] = result["passed"] and verified_replays == count
     if label == "peak" and args.peak_issue_seconds is not None:
         result["passed"] = result["passed"] and result["accepted_by_client_in_window"] == count
     print(json.dumps(result), flush=True)
@@ -461,7 +493,7 @@ if args.daily_target is not None:
         poller.join()
     report = dict(daily_target=args.daily_target, riders=args.riders, restaurants=args.restaurants,
                   customers=args.customers, gps_interval_seconds=5, poll_interval_seconds=None if args.wait_for_offers else 3,
-                  wait_for_offers=args.wait_for_offers, stages=stages,
+                  wait_for_offers=args.wait_for_offers, parallel_replay=args.parallel_replay, stages=stages,
                   duplicate_acceptances_prevented=duplicate_prevented, sse_snapshots=sse_samples, errors=errors[:20],
                   passed=not errors and all(s["passed"] for s in stages))
     Path("reports").mkdir(exist_ok=True)
