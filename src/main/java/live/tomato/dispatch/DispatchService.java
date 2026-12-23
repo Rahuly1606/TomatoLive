@@ -67,11 +67,15 @@ public class DispatchService {
         boolean surge=(boolean)selection.get("surge");
         // Recheck after acquiring the rider lock in case another search just committed.
         if(rider!=null && locations.latest(rider).isPresent() && db.sql("""
-            select active+(select count(*) from offers where rider_id=? and status='PENDING'
-                and expires_at>clock_timestamp())<capacity from riders where id=?
-            """).params(rider,rider).query(Boolean.class).single()) {
-            db.sql("insert into offers(id,order_id,rider_id,status) values(?,?,?,'PENDING')").params(UUID.randomUUID(),order,rider).update();
-            db.sql("insert into notifications(user_id,order_id,kind) values(?,?,'NEW_OFFER')").params(rider,order).update();
+            with offered as (
+                insert into offers(id,order_id,rider_id,status)
+                select ?,?,r.id,'PENDING' from riders r where r.id=?
+                    and r.active+(select count(*) from offers where rider_id=r.id and status='PENDING'
+                        and expires_at>clock_timestamp())<r.capacity
+                returning rider_id,order_id
+            )
+            insert into notifications(user_id,order_id,kind) select rider_id,order_id,'NEW_OFFER' from offered
+            """).params(UUID.randomUUID(),order,rider).update()==1) {
             attempt(order,"OFFERED",surge);
             return;
         }

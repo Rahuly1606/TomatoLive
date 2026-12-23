@@ -1,4 +1,5 @@
 package live.tomato.dispatch;
+import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.springframework.amqp.core.*;
@@ -23,13 +24,20 @@ public class DispatchQueue {
     @Scheduled(fixedDelayString="${OUTBOX_INTERVAL_MS:250}") @Transactional(rollbackFor=Exception.class)
     public void relay() throws Exception {
         var batch=db.sql("select id,order_id from outbox where due<=now() order by due,id limit 32 for update skip locked").query().listOfRows();
+        if(batch.isEmpty()) return;
+        // Pipeline publishes, but keep every row locked until the entire batch is confirmed.
+        var receipts=new ArrayList<CorrelationData>(batch.size());
         for(var row:batch) {
             CorrelationData receipt=new CorrelationData(UUID.randomUUID().toString());
             rabbit.convertAndSend("","dispatch",row.get("order_id").toString(),receipt);
+            receipts.add(receipt);
+        }
+        for(var receipt:receipts) {
             if(!receipt.getFuture().get(3,TimeUnit.SECONDS).isAck() || receipt.getReturned()!=null)
                 throw new IllegalStateException("Dispatch broker did not accept message");
-            db.sql("delete from outbox where id=?").param(row.get("id")).update();
         }
+        db.sql("delete from outbox where id in (:ids)")
+            .param("ids",batch.stream().map(row->row.get("id")).toList()).update();
     }
     @RabbitListener(queues="dispatch") public void receive(String order) { dispatch.search(UUID.fromString(order)); }
     @RabbitListener(queues="dispatch.failed",concurrency="1") @Transactional
