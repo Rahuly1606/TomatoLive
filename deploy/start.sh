@@ -4,7 +4,7 @@ cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
 export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
-export DB_POOL_SIZE=12 DISPATCH_WORKERS=6
+export DB_POOL_SIZE=20 DISPATCH_WORKERS=6
 export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=2
 export SPRING_DATA_REDIS_TIMEOUT=3s
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"
