@@ -1,10 +1,12 @@
 # Deployment
 
-For local setup use the [local setup commands](README.md#local-demo). The local Compose project publishes only port 8080 on loopback. Database and broker credentials must remain consistent with their persistent volumes. Updating an environment variable alone does not rotate a stored PostgreSQL or RabbitMQ password.
+For local evaluation, follow the [Docker setup guide](README.md#local-demo). Compose exposes only the API on loopback port 8080. PostgreSQL and RabbitMQ retain credentials in their named volumes. Changing an environment variable alone does not rotate those passwords.
 
 ## Check a running service
 
-Open [Swagger](https://tomatolive-rahuly1606.onrender.com/) in a private browser window. For a repeatable read-only check, run these commands with curl. Use `curl.exe` in Windows PowerShell. Replace the origin with `http://localhost:8080` for Compose.
+For a read-only check from the repository root, run `python simulator/review.py --live --check-only`. This checks readiness, Swagger, required paths, headers and the SSE media type without creating test data.
+
+To inspect individual HTTP responses, open [Swagger](https://tomatolive-rahuly1606.onrender.com/) in a private browser window or run the following commands. Use `curl.exe` in Windows PowerShell. Substitute `http://localhost:8080` for the local Compose stack.
 
 ```sh
 curl -i https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness
@@ -15,7 +17,7 @@ curl -i https://tomatolive-rahuly1606.onrender.com/api/me
 1. Expect HTTP 200 and `{"status":"UP"}` after startup. If the instance is waking up, wait and retry.
 2. Follow the redirect through `/docs` to the Swagger page. Check that [OpenAPI](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) contains `/api/orders`.
 3. Expect HTTP 401 on the anonymous profile request. Public documentation and authenticated business routes have different access rules.
-4. For a write check, run the [customer smoke test](TESTING.md#customer-smoke-test). Verify payment and dispatch separately with a trusted signing secret.
+4. For a write check without a signing secret, use the [customer smoke test](TESTING.md#customer-smoke-test). For signed payments and deliveries, use the [four-order review](README.md#terminal-or-ai-agent). Both create persistent test records.
 
 ### Availability during judging
 
@@ -33,11 +35,11 @@ The [workflow](.github/workflows/availability.yml) checks Swagger and readiness 
 
 ## Free Render evaluation
 
-Use the Docker runtime with `deploy/Dockerfile`, the Free instance and the readiness path in [render.yaml](render.yaml). Bundled Redis, AMQP and the optional temporary PostgreSQL instance listen on the container's private loopback address `127.0.0.2`. The startup script generates new Redis and RabbitMQ credentials on each start. No extra dashboard variables are required. Without `DATABASE_URL` the temporary database is discarded on redeploy.
+Use the Free instance, [Render Dockerfile](deploy/Dockerfile) and readiness path in [render.yaml](render.yaml). Set `PAYMENT_WEBHOOK_SECRET` to the mock signing value supplied in the brief and enable `EVAL_ENABLED` for judging. The [startup script](deploy/start.sh) generates credentials for bundled Redis and RabbitMQ. These services and the optional temporary PostgreSQL instance listen on private loopback address `127.0.0.2`. Without `DATABASE_URL`, a redeploy discards the temporary database.
 
-To keep HTTP discovery away from the private protocols, set both `REDIS_URL` and `RABBITMQ_URL` in the Render environment. Use the private connection URL for a dedicated same-region Redis-compatible service and the full `amqps://` URL including the virtual host for hosted RabbitMQ. Keep both URLs secret. Each configured endpoint replaces the corresponding local listener. Verify both external-service startup messages, readiness, a rider ping and a completed dispatch. Check provider quotas before load testing. Removing a URL restores its temporary local service on restart. Drain pending jobs before changing brokers and refresh rider locations after changing caches.
+**Optional external services.** Set `REDIS_URL` or `RABBITMQ_URL` to replace the corresponding local service. Use private connections where available and include the virtual host in a hosted RabbitMQ URL. Verify the startup messages, readiness, a rider ping and a completed dispatch after switching. Drain pending jobs before changing brokers. Refresh rider locations after changing caches.
 
-While Java starts, Render may report that it has not yet found an HTTP port. Check for readiness before treating this as a failure. A fresh temporary broker can rebuild its message index at startup. Swagger and OpenAPI stay enabled for judging. During Render port discovery, local HTTP checks can reach the private listeners. RabbitMQ rejects `HEAD / H` as an invalid AMQP header and Redis may report `Possible SECURITY ATTACK` when it rejects HTTP headers. Check the source address and timing. If these continue after startup, come from outside loopback, or coincide with failed orders, investigate the traffic and broker connectivity. Keep these warnings enabled.
+**Startup diagnostics.** Render may report that it is waiting for an HTTP port while Java starts. Check readiness after startup. HTTP probes reaching a private listener can produce an invalid AMQP header such as `HEAD / H` or a Redis warning about HTTP headers. Check the source address and timing before attributing a warning to port discovery. Investigate persistent warnings, non-loopback sources or failed deliveries.
 
 For persistent evaluation data, configure these variables together in Render's environment settings before deploying. Use a dedicated empty database on a verified free plan in a nearby region.
 
@@ -60,6 +62,6 @@ Flyway applies the schema on startup. This switches databases without copying ex
 4. Terminate HTTPS at a trusted reverse proxy. Forward bearer credentials. Configure a streaming response timeout greater than 130 seconds and turn off response buffering for the tracking endpoint. Set `CORS_ORIGINS` to a comma-separated list if browser clients on other origins require access.
 5. Use `/actuator/health/readiness` for traffic admission and `/actuator/health/liveness` for process checks. Record HTTP metrics, outbox backlog, Rabbit queue depth, failed jobs and connection pool utilization. IP rate limiting keys on the actual peer address. A shared ingress needs corresponding edge limits or trusted proxy configuration.
 6. Back up PostgreSQL and broker data and test restore. Keep the JWT key and webhook secret in the recovery plan. Changing the JWT key invalidates outstanding tokens. Roll out compatible migrations before mixed-version application instances serve traffic.
-7. Inspect terminal failures with `GET /api/admin/failed-jobs` and `GET /api/admin/attempts`. Restore the failed dependency first. An operator with database access can requeue a still-READY, unassigned order by inserting its ID into the outbox with `ON CONFLICT DO NOTHING`. The consumer checks live order and offer state again.
+7. Inspect terminal failures with `GET /api/admin/failed-jobs` and `GET /api/admin/attempts`. Restore the failed dependency and preserve the failure record for investigation. An archived failure blocks automatic dispatch. Inserting an outbox row alone will not requeue that order. Confirm the order is still READY and unassigned before planning recovery.
 
 Use `docker compose down` to stop the development deployment while preserving named volumes. PostgreSQL stores the durable audit trail. Redis loss temporarily removes fresh rider positions and rate-limit counters.

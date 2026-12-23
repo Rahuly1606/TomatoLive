@@ -1,4 +1,4 @@
-# Migrations
+# Database migrations and verification
 
 Flyway runs versioned SQL before Hibernate validates the account mapping. Apply future changes as new forward migrations. Snapshot the PostgreSQL volume and test restore before a production upgrade.
 
@@ -24,7 +24,7 @@ Start the [Compose demo](README.md#local-demo). From the repository root, open t
 docker compose exec postgres psql -U tomato -d tomato
 ```
 
-Run the following in psql. Expect successful versioned entries V1 through V5 on this revision. Flyway records the numeric part in `version`.
+In `psql`, check for seven successful migrations, V1 through V7. Flyway stores the numeric part in `version`.
 
 ```sql
 SELECT version, script, success
@@ -55,8 +55,8 @@ These queries check the current snapshot. For historical capacity overlaps, insp
 \prompt 'Order UUID: ' oid
 SELECT id, status FROM orders WHERE id = :'oid';
 SELECT rider_id, assigned_at, completed_at FROM assignments WHERE order_id = :'oid';
-SELECT reason, at FROM dispatch_attempts WHERE order_id = :'oid' ORDER BY at;
+SELECT reason, surge, at FROM dispatch_attempts WHERE order_id = :'oid' ORDER BY at, id;
 \q
 ```
 
-An unpaid order can have no assignment or dispatch attempts. A completed delivery should have one assignment with a completion timestamp. If an invariant fails, preserve the report and order ID before investigating. Avoid manually changing counters or applied migrations.
+An unpaid order should have no assignment or dispatch attempts. A delivered order should have exactly one assignment with a completion timestamp. During the [surge check](README.md#verify-batching-and-surge), look for `surge = true` on a waiting order’s dispatch attempts. If an invariant fails, preserve the report and order ID for diagnosis. Leave counters and applied migrations unchanged.

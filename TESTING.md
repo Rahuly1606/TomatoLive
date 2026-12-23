@@ -6,7 +6,12 @@ For timed dispatch, see the [latest measured build and full results](docs/render
 
 ## Customer smoke test
 
-Save the following as `smoke.py` outside the repository. Run `python smoke.py` for a local [evaluation stack](README.md#local-demo) or `python smoke.py https://tomatolive-rahuly1606.onrender.com` for the hosted demo. Use Python 3.10+ with assertions enabled. This creates synthetic accounts and one unpaid order per invocation. It requires no signing key. Use the [read-only checks](DEPLOYMENT.md#check-a-running-service) if writes are inappropriate.
+Use this test to verify order creation without a payment secret. Save the example as `smoke.py` outside the repository and run it with Python 3.10+ and assertions enabled. Each invocation creates synthetic accounts and one unpaid order. For a check without writes, use the [public API checks](DEPLOYMENT.md#check-a-running-service).
+
+| Target | Command |
+|---|---|
+| [Local stack](README.md#local-demo) | `python smoke.py` |
+| Render | `python smoke.py https://tomatolive-rahuly1606.onrender.com` |
 
 ```python
 import json
@@ -61,6 +66,8 @@ A passing run prints one UUID, `PLACED`, the payment state and support metadata.
 
 | Scope | Run from the repository root | Inspect |
 |---|---|---|
+| Public API contract | `python simulator/review.py --live --check-only` | Readiness, Swagger, required methods, headers and SSE media type |
+| Four hosted deliveries | [Review command and credentials](README.md#terminal-or-ai-agent) | Mock payments, route order, capacity, final deliveries and support tools |
 | Transaction and outage tests | `mvn -B -ntp verify` | `target/surefire-reports/` |
 | One signed delivery | [Compose walkthrough](README.md#local-demo) | `reports/simulation.json` |
 | Moving rider and SSE | `python simulator/run.py --verify-tracking` | Movement, lower ETA and terminal state |
@@ -70,9 +77,9 @@ Use an isolated local stack for simulations and load tests. Let previous GPS sam
 
 ## Automated checks
 
-Use `mvn -B -ntp clean verify` for a clean build, the full test suite and an executable JAR. The integration tests run against disposable containers. They pause Redis commands, stop and restart the RabbitMQ application, disconnect PostgreSQL clients and restore a PostgreSQL dump into a separate test database. The tracking test holds 50 authenticated subscriptions open together until each receives a snapshot. Leave both `GROQ_API_KEY` and `OPENAI_API_KEY` unset in the test shell to avoid live requests.
+Run `mvn -B -ntp clean verify` from the repository root with JDK 21, Maven 3.9+ and Docker running. This builds the executable JAR and runs the full test suite. Leave `GROQ_API_KEY` and `OPENAI_API_KEY` unset to avoid live provider calls. Surefire writes results to `target/surefire-reports/`.
 
-Run `mvn -B -ntp test` from the project root with JDK 21, Maven 3.9 and Docker running. Docker needs sufficient capacity for RabbitMQ, PostgreSQL, Redis and the Testcontainers cleanup service alongside any local deployment. Tests create isolated containers. First-run image downloads and dependency resolution require network access. Surefire writes details under `target/surefire-reports/`.
+For tests alone, run `mvn -B -ntp test`. Testcontainers creates disposable PostgreSQL, RabbitMQ and Redis services. The tests pause Redis, restart RabbitMQ, disconnect database clients and restore a dump into a separate database. The SSE test holds 50 authenticated subscriptions open until each receives a snapshot. The first run requires network access for dependencies and container images.
 
 | Test | Coverage |
 |---|---|
@@ -85,7 +92,7 @@ The cross-order race deliberately creates two pending offers for a single-capaci
 
 ## End-to-end simulation
 
-Start the Compose stack with evaluation enabled. From the project root, run the default scenario.
+Start the [Compose stack](README.md#local-demo) with evaluation enabled. From the repository root, run the G2 scenario with 200 orders, 100 moving riders, 10 restaurants and 100 customers.
 
 ```sh
 python simulator/run.py
@@ -174,6 +181,6 @@ Run `node simulator/streams.mjs 2000` against the loopback evaluation API with N
 
 Run `python -u simulator/run.py --endurance --orders 50000` from the repository root for the 24-hour test. It creates persistent evaluation accounts, rotates refresh tokens in memory on a staggered schedule, and sends an order every 1.728 seconds. Keep the host and Docker running. Each run has its own `reports/endurance-*/progress.json` checkpoint updated every ten scheduled orders. Only a final passed state indicates completion. The runner stops on a scheduling gap above 60 seconds. Its final audits use groups of 1,000 orders. Capacity overlaps across group boundaries require a separate full-run database check.
 
-OpenAI quota exhaustion pauses calls for 15 minutes per running application instance. A transient HTTP 429 uses the provider's numeric Retry-After value or a 60-second default. During cooldown the service still validates ownership and reads current order facts. After the cooldown the next support request can contact the provider again.
+Provider quota exhaustion triggers a cooldown of at least 15 minutes per application instance. For a transient HTTP 429, the service uses a numeric `Retry-After` value or defaults to 60 seconds. During the cooldown, support checks ownership and returns current order facts through the local fallback.
 
-The automated suite covers local fallback and mocked provider tool selection and outages. It requires no paid provider credentials. A live OpenAI check requires a configured API key and a tool-capable Responses API model. The single-city daily volume target requires sustained and peak-load tests with production-like database, queue, network and SSE connection limits.
+The automated suite covers local fallback, mocked tool selection and outages without provider credentials. The [hosted review](docs/live-review.md) separately verifies Groq tool selection. Testing OpenAI requires a configured API key and a tool-capable Responses API model.

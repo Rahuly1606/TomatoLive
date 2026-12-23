@@ -10,7 +10,7 @@ Use the order UUID to correlate the [HTTP walkthrough](README.md#walk-through-on
 | Gateway signs payment | [Payment module](src/main/java/live/tomato/payment) | Event identity and payment outcome, independent of food preparation |
 | Restaurant marks READY | [Order module](src/main/java/live/tomato/order) | Status history and intent to dispatch in the same commit |
 | Worker searches | [Dispatch module](src/main/java/live/tomato/dispatch) | A pending offer or a scheduled retry |
-| Rider accepts | [Dispatch](src/main/java/live/tomato/dispatch) and [rider](src/main/java/live/tomato/rider) modules | Reservation and assignment together. An unanswered offer consumes no slot |
+| Rider accepts | [Dispatch service](src/main/java/live/tomato/dispatch/DispatchService.java) | Acceptance increments the active count and creates the assignment in one transaction. Pending offers reduce available slots during selection but leave the active count unchanged. |
 | Customer watches | [Tracking module](src/main/java/live/tomato/tracking) | The stream reads current state. GPS and stream connections are temporary |
 
 ### Why two races require different checks
@@ -68,7 +68,9 @@ erDiagram
   ORDERS ||--o{ OFFERS : receives
   RIDERS ||--o{ OFFERS : receives
   ORDERS ||--o| ASSIGNMENTS : reserves
-  ORDERS ||--o{ OUTBOX : schedules
+  ORDERS ||--o| OUTBOX : schedules
+  ORDERS ||--o{ DISPATCH_ATTEMPTS : records
+  RIDERS ||--o{ ASSIGNMENTS : handles
   ORDERS ||--o{ NOTIFICATIONS : generates
 ```
 
@@ -86,9 +88,13 @@ stateDiagram-v2
 
 ## Dispatch
 
-Each search compares the restaurant's unassigned READY orders without pending offers or terminal failures against open slots on nearby, fresh, enabled and available riders. Pending offers consume potential slots. Surge begins when at least two orders are waiting and demand exceeds supply. Redis distance remains the first priority. During surge, equal distances favor more spare slots. An unsuccessful search retries after 3 seconds during surge and 15 seconds otherwise. An existing offer still has 30 seconds to be accepted.
+**Selection.** Redis GEO ranks riders within the configured pickup radius (15 km by default). The search excludes expired GPS records, unavailable riders, disabled accounts and riders already offered this order. Each active delivery and each unexpired pending offer uses one potential slot. Workers skip locked rider rows and recheck GPS and capacity after selection. If the first pass saw spare slots but could not create an offer, the worker refreshes the candidates once before scheduling a retry.
 
-After acceptance, the rider lock serializes pairing. The worker looks for another accepted, unpaired READY order with the same restaurant and pickup coordinates. It skips locked orders. Destinations must be within 2 km of each other and the combined trip may add at most 1 km over the longer direct trip. The shortest extra distance wins. Both assignments receive the same route ID in one transaction. Stop order is advisory and capacity is released per delivery.
+**Surge.** Demand counts the restaurant’s READY orders without an assignment, pending offer or terminal failure. Surge begins when at least two orders are waiting and demand exceeds nearby supply. Distance remains the primary ranking criterion. During surge, equal distances favor the rider with more free slots. A failed search retries after 3 seconds during surge and 15 seconds otherwise.
+
+**Offer expiry.** A rider has 30 seconds to accept. The service checks the deadline again after acquiring capacity. A late or duplicate acceptance returns 409 and the transaction rolls back. The expiry sweep queues another search, which excludes riders already offered the order.
+
+**Batching.** During acceptance, the rider lock serializes pairing. The service looks for another accepted, unpaired READY order with the same restaurant and pickup coordinates. It skips locked orders. Destinations must be within 2 km of each other, and the combined trip may add at most 1 km over the longer direct trip. The pair with the shortest extra distance wins. Both assignments receive the same route ID in one transaction. Stop order is advisory. Each delivery releases its own slot.
 
 ```mermaid
 flowchart TD
@@ -98,13 +104,13 @@ flowchart TD
   Lock --> GEO[Search by increasing pickup distance]
   GEO --> Eligible{Fresh available rider with room?}
   Eligible -->|yes| Offer[Insert offer and notification]
-  Eligible -->|no| Retry[Schedule retry in 15 seconds]
+  Eligible -->|no| Retry[Retry after 3 seconds in surge or 15 seconds otherwise]
   Retry --> Relay
   Offer -->|expired or rejected| Relay
   Offer -->|accepted| Assign[Reserve capacity and insert assignment atomically]
 ```
 
-Broker redelivery rechecks order status, pending offers and assignment before issuing another offer. Repeated worker failures route to the dead-letter queue for archival and investigation.
+On redelivery, the worker locks the order and checks its status, pending offers, assignment and archived failures. Repeated processing failures route to the dead-letter queue. The failure handler checks for a successful or scheduled dispatch before archiving a failure.
 
 ## Payment
 
@@ -113,8 +119,10 @@ flowchart LR
   Raw[Timestamp and raw bytes] --> Verify[Verify HMAC and timestamp]
   Verify --> Validate[Lock order and check total]
   Validate --> Dedupe[Claim event ID]
-  Dedupe --> Payment[Update payment status]
-  Payment --> Accept[Restaurant may accept]
+  Dedupe -->|Same ID and payload| Replay[Acknowledge without a second update]
+  Dedupe -->|Same ID with different payload| Conflict[Return HTTP 409]
+  Dedupe -->|New ID| Payment[Record outcome and preserve any prior success]
+  Payment -->|Payment succeeded| Accept[Restaurant may accept]
 ```
 
 ## Offer lifecycle

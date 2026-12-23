@@ -10,7 +10,7 @@ Swagger opens without a login. [Generate test logins](#test-logins) to call prot
 
 > The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
 
-**Dispatch result · 23 December 2026.** On free Render, five consecutive trials each assigned 300 orders to a pool of 100 moving riders within two minutes. Every order was eventually delivered. The last assignment in each trial took 115.35–118.64 seconds. [See all runs, including misses](docs/render-dispatch.md) · [Download aggregate results](docs/render-dispatch.csv) · [Live feature checks](docs/live-review.md)
+**Dispatch result · 23 December 2026.** In five consecutive trials on free Render, 100 moving riders were available to serve 300 orders per trial. The last assignment in each trial occurred between 115.35 and 118.64 seconds after the start. Every order was eventually delivered. [All runs and limitations](docs/render-dispatch.md) · [Aggregate results](docs/render-dispatch.csv) · [Live feature checks](docs/live-review.md)
 
 ## Choose a review path
 
@@ -30,7 +30,7 @@ The organizers use their own simulator for scoring. They can exercise the hosted
 
 ### Manual walkthrough
 
-**In Swagger**, start with [test logins](#test-logins) and follow [one order](#walk-through-one-order). Use the restaurant and menu item returned by your own actor request. Swagger's generated UUIDs are examples.
+Start with [test logins](#test-logins) and follow [one order](#walk-through-one-order). Manual testing covered restaurant discovery, menu selection, order placement and customer support. Using Swagger’s example IDs triggered `409 Restaurant unavailable`. Copy the restaurant ID and item ID from the same test restaurant before submitting the order.
 
 ### Terminal or AI agent
 
@@ -119,7 +119,7 @@ Use Docker Desktop with Linux containers or Docker Engine with a recent Compose 
 
 ### Start a fresh checkout
 
-Use Python 3.10 or newer. If you've already cloned the repository, start in the folder containing `compose.yaml` and skip the first two lines. Run setup only once.
+Use Python 3.10 or newer. For an existing checkout, start in the folder containing `compose.yaml` and skip the first two lines. Run setup only once.
 
 ```sh
 git clone https://github.com/Rahuly1606/TomatoLive.git
@@ -196,7 +196,7 @@ For direct Java development, point `DATABASE_URL`, `DB_USER`, `DB_PASSWORD`, `RE
 
 ### 1. Customer creates an order
 
-With the customer token, call `GET /api/restaurants?page=0` and `GET /api/restaurants/{id}/menu?page=0`. Use the restaurant from your test batch so you can also act as its operator. Replace both IDs below. Swagger's example UUIDs are placeholders.
+With the customer token, call `GET /api/restaurants?page=0` and `GET /api/restaurants/{id}/menu?page=0`. Select the restaurant created by the actor request so the matching restaurant token can authorize status changes. Replace both IDs below.
 
 Open **POST `/api/orders`**. Set **Idempotency-Key** to a fresh value for this purchase, for example `lunch-demo-001`. Keep the same key and body when retrying the same purchase. A changed body with the same key returns 409.
 
@@ -335,7 +335,7 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 
 ### Timed dispatch on Render
 
-The [measured build](https://github.com/Rahuly1606/TomatoLive/commit/a2eb3f8b98497a5f88f5fb858f258221256e92e4) passed seven consecutive client runs. Runs 3–7 also passed the raw database timestamp check consecutively. Trial 2 had one database timestamp just over the cutoff despite all 300 client responses arriving on time. [Full results and clock offset](docs/render-dispatch.md)
+The project’s acceptance criterion required all 300 orders to receive a rider within two minutes in five consecutive trials. Each trial used 100 moving riders and a 110-second arrival window. The [measured build](https://github.com/Rahuly1606/TomatoLive/commit/a2eb3f8b98497a5f88f5fb858f258221256e92e4) passed seven client runs. Trials 3–7 also met the database cutoff consecutively. Trial 2 had one database timestamp just past the cutoff despite all client responses arriving on time. [Full results and clock offset](docs/render-dispatch.md)
 
 | Trial | Assigned by 120 s | Last DB assignment | Delivered by 120 s | Final deliveries |
 |---|---:|---:|---:|---:|
@@ -403,13 +403,11 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 
 ## AI usage log
 
-**Manual testing.** Manual checks in Swagger covered restaurant discovery, menu selection, order placement and customer support. Testing revealed that Swagger’s example IDs could trigger a `409 Restaurant unavailable` response. The [walkthrough](#walk-through-one-order) now explains how to select valid restaurant and menu item IDs.
+**AI-assisted development.** OpenAI Codex assisted with [backend implementation](src/main/java/live/tomato), regression tests, debugging and deployment configuration.
 
-**Performance testing.** The project’s acceptance criterion required five consecutive runs on free Render, each with 100 moving riders and 300 orders arriving over 110 seconds. Every order had to be assigned within two minutes of the start of each run. The [results](docs/render-dispatch.md) distinguish on-time assignments from eventual deliveries and include both failed and passing runs.
+**Automated verification and documentation.** Codex ran the [review script](simulator/review.py) and load simulations, compared results with database records and helped prepare the setup instructions, [architecture notes](ARCHITECTURE.md) and [performance report](docs/render-dispatch.md).
 
-**AI-assisted development.** OpenAI Codex assisted with [backend implementation](src/main/java/live/tomato), regression tests, investigation of reported errors and deployment configuration. Codex also ran the simulations, checked results against database records and helped prepare the [review script](simulator/review.py), setup instructions and [architecture notes](ARCHITECTURE.md).
-
-**AI in the application.** Groq or OpenAI can select a read-only tool for a support question. The backend checks order ownership and builds the answer from stored facts. If the provider is unavailable, support falls back to a local summary. Ordering, payment, dispatch and tracking run independently of the model.
+**Runtime support.** Groq or OpenAI selects a read-only support tool. The backend checks order ownership and formats the answer from order data. If the provider is unavailable, the service returns a local summary. Ordering, payment, dispatch and tracking run independently of the model.
 
 ## Project map
 
