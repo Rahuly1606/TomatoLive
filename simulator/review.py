@@ -19,12 +19,44 @@ def check(condition, label):
     print("PASS", label, flush=True)
 
 
+def check_public_api(base: str) -> None:
+    """Check the advertised interface without creating actors or orders."""
+    with urlopen(base + "/actuator/health/readiness", timeout=120) as response:
+        check(json.load(response)["status"] == "UP", "readiness UP")
+    with urlopen(base + "/docs", timeout=30) as response:
+        check(b"Swagger UI" in response.read(), "public Swagger UI")
+    with urlopen(base + "/v3/api-docs", timeout=30) as response:
+        paths = json.load(response)["paths"]
+    required = {
+        "post": ("eval/actors", "orders", "orders/{id}/status", "riders/{id}/location",
+                 "riders/{id}/offers/{offerId}/accept", "payments/webhook", "support/ask"),
+        "get": ("riders/{id}/offers", "orders/{id}", "orders/{id}/track"),
+    }
+    for method, routes in required.items():
+        for route in routes:
+            path = "/api/" + route
+            check(method in paths.get(path, {}), f"{method.upper()} {path}")
+    for path, header in [("/api/orders", "Idempotency-Key"), ("/api/payments/webhook", "X-Signature")]:
+        params = paths[path]["post"].get("parameters", [])
+        check(any(p.get("in") == "header" and p.get("name") == header and p.get("required")
+                  for p in params), "required header " + header)
+    tracking = paths["/api/orders/{id}/track"]["get"]["responses"]["200"]
+    check("text/event-stream" in tracking.get("content", {}), "SSE response type")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Use the public Render demo")
-    parser.add_argument("--rate-limit", action="store_true", help="Consume the actor creation quota")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true", help="Read readiness, Swagger and OpenAPI only")
+    mode.add_argument("--rate-limit", action="store_true", help="Consume the actor creation quota")
     args = parser.parse_args()
     base = "https://tomatolive-rahuly1606.onrender.com" if args.live else "http://localhost:8080"
+    print("API target", base, flush=True)
+    if args.check_only:
+        check_public_api(base)
+        return
+    print("Creating four synthetic orders with mock payments.", flush=True)
     secret: str | None
     if args.live:
         secret = os.environ.get("TOMATO_REVIEW_SECRET") or getpass("Evaluation webhook secret: ")
@@ -57,6 +89,9 @@ def main():
     lng = 70 + (uuid.uuid4().int % 1500) / 100
     spec = dict(riders=1, restaurants=1, customers=1, near=dict(lat=lat, lng=lng), rider_capacity=2)
     actors = api("eval/actors", spec)
+    check(all(len(actors[group]) == 1 and actors[group][0]["id"] and actors[group][0]["token"]
+              for group in ("customers", "restaurants", "riders"))
+          and actors["riders"][0]["capacity"] == spec["rider_capacity"], "actor contract and rider capacity")
     customer, shop, rider = (actors[k][0] for k in ("customers", "restaurants", "riders"))
     rp = "riders/" + rider["id"]
     if args.rate_limit:
@@ -102,6 +137,7 @@ def main():
                        destination=dict(address="Review", latitude=lat + offset, longitude=lng))
         key = {"Idempotency-Key": str(uuid.uuid4())}
         order = api("orders", payload, customer, key)
+        check(order["id"] and order["status"] == "PLACED" and order["total"] > 0, "order response contract")
         oid = order["id"]
         if not orders:
             check(api("orders", payload, customer, key) == order, "idempotent order creation")
@@ -147,7 +183,8 @@ def main():
             status(oid, "PICKED_UP", rider)
             status(oid, "DELIVERED", rider)
             detail = api("orders/" + oid, actor=customer)
-            check(detail["status"] == "DELIVERED" and detail["rider_id"] == rider["id"], "delivered")
+            check(detail["id"] == oid and detail["total"] > 0 and detail["status"] == "DELIVERED"
+                  and detail["rider_id"] == rider["id"], "delivered")
     check(api(rp + "/route", actor=rider) == [] and api(rp + "/availability", actor=rider)["active"] == 0,
           "route cleared and capacity released")
     audit = api("eval/report", {"orders": orders}, customer)

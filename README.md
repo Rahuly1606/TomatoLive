@@ -14,13 +14,37 @@ Swagger opens without a login. [Generate test logins](#test-logins) to call prot
 
 ## Choose a review path
 
+**API base URL** · `https://tomatolive-rahuly1606.onrender.com`
+
+An external evaluator can send requests directly to this origin. For example, create actors at `POST /api/eval/actors`. Append API paths to the origin. The `/docs` page is for interactive use. [OpenAPI JSON](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) describes the interface for generated clients.
+
+| Goal | How to run it | What happens |
+|---|---|---|
+| Inspect the deployment | `python simulator/review.py --live --check-only` | Reads readiness, Swagger and the advertised contract. No credentials or records needed. |
+| Follow four deliveries | `python simulator/review.py --live` | The reviewer’s Python process sends HTTPS requests to Render. Requires the mock signing secret. |
+| Try the same flow locally | `python simulator/review.py` | Sends requests to `http://localhost:8080`. Start the [local stack](#local-demo) first. |
+| Run the G2 simulator | [200 orders and 100 moving riders](#live-evaluation-batch) | Uses `simulator/run.py`. It defaults to a local server. |
+| Reproduce the dispatch benchmark | [300 orders and 100 moving riders](#timed-dispatch-on-render) | Uses a two-minute window. The project's 110-second arrival schedule and five-run reliability check are additional tests. |
+
+The organizers use their own simulator for scoring. They can exercise the hosted API without cloning the repository, installing Docker or running either Python script. The scripts run only while their client process is running. The deployed backend runs independently.
+
+### Manual walkthrough
+
 **In Swagger**, start with [test logins](#test-logins) and follow [one order](#walk-through-one-order). Use the restaurant and menu item returned by your own actor request. Swagger's generated UUIDs are examples.
 
-**From a terminal or an AI coding agent**, run the following with Python 3.10+ from a fresh checkout. The [review script](simulator/review.py) uses the standard library. It creates one customer, one restaurant, one rider and four synthetic orders on the shared demo. It prompts privately for the mock webhook secret supplied in the Round 2 brief. For unattended execution, inject that value as `TOMATO_REVIEW_SECRET` through the runner's secret store. Do not put it in source code, tool output or chat.
+### Terminal or AI agent
+
+Use Python 3.10+ and the standard library. To inspect the live service without creating test data, run the following commands.
 
 ```sh
 git clone https://github.com/Rahuly1606/TomatoLive.git
 cd TomatoLive
+python simulator/review.py --live --check-only
+```
+
+For the full [review script](simulator/review.py), run the next command. It creates one customer, one restaurant, one rider and four synthetic orders on the shared demo. It prompts privately for the mock webhook secret supplied in the Round 2 brief. For unattended execution, inject that value as `TOMATO_REVIEW_SECRET` through the runner's secret store. Keep it out of source code, tool output and chat.
+
+```sh
 python simulator/review.py --live
 ```
 
@@ -295,7 +319,11 @@ The pacing calculation is 21,600 / 86,400 × 10 × 120 = 300 orders. They arrive
 
 The [200-order Render audit](docs/render-evaluation.json) uses 100 moving riders, 10 restaurants and 100 customers. All 200 orders were created, paid, assigned once and delivered. The audit found zero capacity violations and zero queue processing failures. Twelve offers expired and one was rejected. The mean time from READY to the first offer was 2.72 seconds. Mean time to rider acceptance was 15.43 seconds, including polling and retries. This burst still has room for improvement.
 
-To reproduce this separate scenario, run `python simulator/run.py --keep-alive --riders 100 --restaurants 10 --customers 100 --orders 200 --timeout 420` with urllib3 installed. The simulator uses a separate delivery pool so polling can continue while other riders finish deliveries.
+To reproduce the G2 scenario on Render, install urllib3 and supply the matching `PAYMENT_WEBHOOK_SECRET` through the runner environment. Omit `--url` and its value for the local stack. Run this separately from the timed dispatch benchmark.
+
+```sh
+python simulator/run.py --url https://tomatolive-rahuly1606.onrender.com --keep-alive --riders 100 --restaurants 10 --customers 100 --orders 200 --timeout 420
+```
 
 ### Reproduce locally
 

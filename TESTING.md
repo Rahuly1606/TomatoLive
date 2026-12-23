@@ -1,5 +1,9 @@
 # Testing Tomato Live
 
+For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and validates the documented paths, methods, required headers and tracking media type. A passing result establishes reachability and interface coverage. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
+
+For timed dispatch, see the [latest measured build and full results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
+
 ## Customer smoke test
 
 Save the following as `smoke.py` outside the repository. Run `python smoke.py` for a local [evaluation stack](README.md#local-demo) or `python smoke.py https://tomatolive-rahuly1606.onrender.com` for the hosted demo. Use Python 3.10+ with assertions enabled. This creates synthetic accounts and one unpaid order per invocation. It requires no signing key. Use the [read-only checks](DEPLOYMENT.md#check-a-running-service) if writes are inappropriate.
@@ -103,6 +107,10 @@ For container telemetry on Windows, run `./simulator/sample-resources.ps1` from 
 
 ### Timed rider assignment
 
+On revision `a2eb3f8`, trials 3–7 each reached 300 assignments by 120 seconds on both the client and database measures, with no duplicate assignments. [Reproduce the 110-second arrival schedule](README.md#timed-dispatch-on-render) or inspect the [per-trial CSV](docs/render-dispatch.csv). This benchmark uses long polling and concurrent idempotency checks. The official simulator may use different arrival and polling patterns.
+
+#### Earlier 90-second schedule
+
 Use an isolated evaluation instance. This run creates one warm-up order followed by 300 orders for 100 riders. It schedules arrivals over the first 90 seconds of a 120-second window. The remaining 30 seconds are inside the deadline. The simulator waits for deliveries afterward and counts late acceptances separately.
 
 ```sh
@@ -117,7 +125,7 @@ Results depend on arrival timing and polling mode. With arrivals spread over 110
 
 ### 110-second arrival comparison
 
-The [five Render runs](docs/render-assignment-110.json) used 100 riders, 300 orders spread over 110 seconds, a separate warm-up order and the same 120-second assignment deadline. To reproduce the final run on an isolated evaluation instance, use
+These [five earlier Render runs](docs/render-assignment-110.json) predate the worker and pool changes. They used 100 riders, 300 orders spread over 110 seconds, a separate warm-up order and the same 120-second assignment deadline. To reproduce the last configuration on an isolated local instance, run the following command.
 
 ```sh
 python -u simulator/run.py --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --peak-issue-seconds 110 --order-workers 48 --wait-for-offers --parallel-replay
