@@ -1,5 +1,13 @@
 package live.tomato;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.time.Duration;
+import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import static org.awaitility.Awaitility.await;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -805,6 +813,136 @@ class PlatformTest {
         queue.archiveFailure(order.toString());
         assertThat(dispatch.pending(rider)).hasSize(1);
         assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(order).query(Integer.class).single()).isZero();
+    }
+
+    @Test void expiryRunsWhileRelayIsBlockedAndSupersedesItsClaim(
+            @Autowired @Qualifier("relayScheduler") ThreadPoolTaskScheduler relay) throws Exception {
+        var started=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        relay.execute(()->{
+            started.countDown();
+            try { release.await(15,TimeUnit.SECONDS); }
+            catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        try {
+            assertThat(started.await(8,TimeUnit.SECONDS)).isTrue();
+            UUID shop=fixtureAccount("RESTAURANT"),rider=fixtureRider(true,-53);
+            db.sql("insert into restaurants values(?,'Shop',-53,40,true)").param(shop).update();
+            UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER")),claim=UUID.randomUUID();
+            db.sql("insert into outbox(order_id,due,claim_id) values(?,now()+interval '30 seconds',?)")
+                .params(order,claim).update();
+            db.sql("insert into offers(id,order_id,rider_id,status,expires_at) values(?,?,?,'PENDING',now()-interval '1 second')")
+                .params(UUID.randomUUID(),order,rider).update();
+            await().atMost(Duration.ofSeconds(8)).until(()->db.sql("""
+                select exists(select 1 from outbox where order_id=? and due<=now() and claim_id is null)
+                """).param(order).query(Boolean.class).single());
+            assertThat(db.sql("delete from outbox where claim_id=?").param(claim).update()).isZero();
+            assertThat(db.sql("select reason from dispatch_attempts where order_id=?").param(order).query(String.class).list())
+                .containsExactly("EXPIRED");
+        } finally { release.countDown(); }
+    }
+
+    @Test void abandonedRelayClaimIsReclaimedOnce() {
+        UUID shop=fixtureAccount("RESTAURANT"),rider=fixtureRider(true,-54);
+        db.sql("insert into restaurants values(?,'Shop',-54,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("insert into outbox(order_id,due,claim_id) values(?,now()-interval '1 second',?)")
+            .params(order,UUID.randomUUID()).update();
+        await().atMost(Duration.ofSeconds(15)).until(()->!dispatch.pending(rider).isEmpty());
+        await().atMost(Duration.ofSeconds(5)).until(()->db.sql("select count(*) from outbox where order_id=?")
+            .param(order).query(Integer.class).single()==0);
+        assertThat(dispatch.pending(rider)).hasSize(1);
+    }
+
+    private void awaitBlockedReader(int backend) {
+        await().atMost(Duration.ofSeconds(12)).until(()->db.sql("""
+            select exists(select 1 from pg_stat_activity where ?=any(pg_blocking_pids(pid)))
+            """).param(backend).query(Boolean.class).single());
+    }
+
+    @Test void detailsAndEtaUseOneSnapshotDuringCancellation(@Autowired DataSource source) throws Exception {
+        var customer=auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER);
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',-55,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,customer.id());
+        db.sql("update orders set status='PLACED' where id=?").param(id).update();
+        db.sql("insert into order_history(order_id,status) values(?,'PLACED')").param(id).update();
+        db.sql("insert into payments(order_id,status) values(?,'PENDING')").param(id).update();
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(customer.token());
+        String path="/api/orders/"+id;
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor();var gate=source.getConnection()) {
+            gate.setAutoCommit(false);
+            var statement=gate.createStatement();
+            statement.execute("lock table order_items in access exclusive mode");
+            var pid=statement.executeQuery("select pg_backend_pid()");
+            pid.next();
+            var read=pool.submit(()->http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class));
+            try {
+                awaitBlockedReader(pid.getInt(1));
+                orders.change(new live.tomato.common.Actor(customer.id(),"CUSTOMER"),id,
+                    new live.tomato.order.OrderService.Change("CANCELLED","Changed plans"));
+            } finally { gate.rollback(); }
+            var before=read.get(10,TimeUnit.SECONDS).getBody();
+            assertThat(before.path("status").asText()).isEqualTo("PLACED");
+            assertThat(before.path("history").size()).isOne();
+            assertThat(before.path("eta_minutes").asInt()).isPositive();
+            var after=http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class).getBody();
+            assertThat(after.path("status").asText()).isEqualTo("CANCELLED");
+            assertThat(after.path("history").size()).isEqualTo(2);
+            assertThat(after.path("eta_minutes").isNull()).isTrue();
+        }
+    }
+
+    @Test void disablementSerializesWithLoginAndRefresh(@Autowired DataSource source) throws Exception {
+        String password=UUID.randomUUID().toString(),email=UUID.randomUUID()+"@example.test";
+        var user=auth.register(email,"Concurrency",password,live.tomato.auth.Account.Role.CUSTOMER);
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor();var gate=source.getConnection()) {
+            gate.setAutoCommit(false);
+            var disable=gate.prepareStatement("update accounts set enabled=false where id=? returning pg_backend_pid()");
+            disable.setObject(1,user.id());
+            var pid=disable.executeQuery();
+            pid.next();
+            var login=pool.submit(()->auth.login(email,password));
+            try {
+                awaitBlockedReader(pid.getInt(1));
+                var refresh=pool.submit(()->auth.refresh(user.refresh_token()));
+                await().atMost(Duration.ofSeconds(8)).until(()->db.sql("""
+                    select count(*) from pg_stat_activity where ?=any(pg_blocking_pids(pid))
+                    """).param(pid.getInt(1)).query(Integer.class).single()>=2);
+                var revoke=gate.prepareStatement("delete from sessions where account_id=?");
+                revoke.setObject(1,user.id());
+                revoke.executeUpdate();
+                gate.commit();
+                for(var attempt:List.of(login,refresh)) {
+                    var error=org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                        ()->attempt.get(5,TimeUnit.SECONDS));
+                    assertThat(error.getCause()).isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
+                        cause->assertThat(cause.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+                }
+            } finally { gate.rollback(); }
+        }
+        assertThat(db.sql("select count(*) from sessions where account_id=?").param(user.id()).query(Integer.class).single()).isZero();
+    }
+
+    @Test void evaluationUsesCapacityAtAssignmentAcrossReportBoundaries() {
+        UUID shop=fixtureAccount("RESTAURANT"),rider=fixtureRider(true,-58);
+        db.sql("insert into restaurants values(?,'Shop',-58,40,true)").param(shop).update();
+        db.sql("update riders set capacity=2 where id=?").param(rider).update();
+        var customer=auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER);
+        var ids=List.of(fixtureReady(shop,customer.id()),fixtureReady(shop,customer.id()));
+        for(UUID id:ids) {
+            dispatch.search(id);
+            dispatch.decide(rider,(UUID)dispatch.pending(rider).getFirst().get("offer_id"),true);
+        }
+        assertThat(db.sql("select occupied from assignment_load where order_id=?").param(ids.getLast()).query(Integer.class).single()).isEqualTo(2);
+        for(UUID id:ids) for(String next:List.of("PICKED_UP","DELIVERED"))
+            orders.change(new live.tomato.common.Actor(rider,"RIDER"),id,new live.tomato.order.OrderService.Change(next,null));
+        db.sql("update riders set capacity=1 where id=?").param(rider).update();
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(customer.token());
+        var result=http.postForObject("/api/eval/report",new HttpEntity<>(Map.of("orders",ids),headers),tools.jackson.databind.JsonNode.class);
+        assertThat(result.path("capacity_violations").asInt(-1)).isZero();
     }
 
     UUID fixtureRider(boolean available,double lat) {

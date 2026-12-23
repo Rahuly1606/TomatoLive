@@ -106,13 +106,13 @@ public class OrderService {
         if(!valid) throw new ResponseStatusException(CONFLICT,"Transition unavailable from "+old);
         db.sql("""
             with changed as (
-                update orders set status=?,updated_at=now() where id=? returning id,customer_id,status
+                update orders set status=?,updated_at=clock_timestamp() where id=? returning id,customer_id,status
             ), recorded as (
                 insert into order_history(order_id,status,reason) select id,status,? from changed
             ), queued as (
                 insert into outbox(order_id) select id from changed where status='READY'
             ), completed as (
-                update assignments a set completed_at=now() from changed c
+                update assignments a set completed_at=clock_timestamp() from changed c
                 where c.status='DELIVERED' and a.order_id=c.id returning a.rider_id
             ), released as (
                 update riders r set active=r.active-1 from completed c where r.id=c.rider_id
@@ -120,6 +120,7 @@ public class OrderService {
             insert into notifications(user_id,order_id,kind) select customer_id,id,status from changed
             """).param(next).param(id).param(3,change.reason,java.sql.Types.VARCHAR).update();
     }
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> details(Actor actor,UUID id) {
         var order=db.sql("""
             select o.*,p.status payment_status,a.rider_id from orders o join payments p on p.order_id=o.id

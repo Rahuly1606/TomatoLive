@@ -1,6 +1,7 @@
 package live.tomato.dispatch;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
@@ -33,30 +34,43 @@ public class DispatchQueue {
             return null;
         });
     }
-    @Scheduled(fixedDelayString="${OUTBOX_INTERVAL_MS:250}") @Transactional(rollbackFor=Exception.class)
+    @Scheduled(scheduler="relayScheduler",fixedDelayString="${OUTBOX_INTERVAL_MS:250}")
     public void relay() throws Exception {
+        // One atomic statement commits the claim before broker I/O. A crash leaves
+        // a recoverable deadline, and a fast consumer can supersede the claim.
+        UUID claim=UUID.randomUUID();
         var batch=db.sql("""
-            select b.id,b.order_id,coalesce((select max(failure_id) from dispatch_recoveries
+            with due_jobs as (
+                select id from outbox where due<=now() order by due,id limit 32 for update skip locked
+            )
+            update outbox b set claim_id=?,due=now()+interval '30 seconds'
+            from due_jobs d where b.id=d.id
+            returning b.order_id,coalesce((select max(failure_id) from dispatch_recoveries
                 where order_id=b.order_id),0) generation
-            from outbox b where due<=now() order by due,id limit 32 for update of b skip locked
-            """).query().listOfRows();
+            """).param(claim).query().listOfRows();
         if(batch.isEmpty()) return;
-        // Pipeline publishes, but keep every row locked until the entire batch is confirmed.
-        var receipts=new ArrayList<CorrelationData>(batch.size());
-        for(var row:batch) {
-            CorrelationData receipt=new CorrelationData(UUID.randomUUID().toString());
-            rabbit.convertAndSend("","dispatch",row.get("order_id").toString(),message->{
-                message.getMessageProperties().setHeader("dispatch-generation",row.get("generation"));
-                return message;
-            },receipt);
-            receipts.add(receipt);
+        try {
+            var receipts=new ArrayList<CorrelationData>(batch.size());
+            for(var row:batch) {
+                CorrelationData receipt=new CorrelationData(UUID.randomUUID().toString());
+                rabbit.convertAndSend("","dispatch",row.get("order_id").toString(),message->{
+                    message.getMessageProperties().setHeader("dispatch-generation",row.get("generation"));
+                    return message;
+                },receipt);
+                receipts.add(receipt);
+            }
+            CompletableFuture.allOf(receipts.stream().map(CorrelationData::getFuture)
+                .toArray(CompletableFuture<?>[]::new)).get(3,TimeUnit.SECONDS);
+            for(var receipt:receipts) {
+                if(!receipt.getFuture().join().isAck() || receipt.getReturned()!=null)
+                    throw new IllegalStateException("Dispatch broker did not accept message");
+            }
+        } catch(Exception failure) {
+            if(failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            db.sql("update outbox set claim_id=null,due=now() where claim_id=?").param(claim).update();
+            throw failure;
         }
-        for(var receipt:receipts) {
-            if(!receipt.getFuture().get(3,TimeUnit.SECONDS).isAck() || receipt.getReturned()!=null)
-                throw new IllegalStateException("Dispatch broker did not accept message");
-        }
-        db.sql("delete from outbox where id in (:ids)")
-            .param("ids",batch.stream().map(row->row.get("id")).toList()).update();
+        db.sql("delete from outbox where claim_id=?").param(claim).update();
     }
     @RabbitListener(queues="dispatch") public void receive(String order) { dispatch.search(UUID.fromString(order)); }
     @Transactional

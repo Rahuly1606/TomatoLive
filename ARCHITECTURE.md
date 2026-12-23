@@ -102,7 +102,8 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
   Ready[Commit READY and outbox row] --> Relay[Claim due rows using SKIP LOCKED]
-  Relay --> Publish[Publish persistent job and wait for broker confirmation]
+  Relay --> Publish[Publish persistent job after claim commits]
+  Publish --> Confirm[Confirm and delete only rows still owned by the claim]
   Publish --> Lock[Worker locks order]
   Lock --> GEO[Search by increasing pickup distance]
   GEO --> Eligible{Fresh available rider with room?}
@@ -114,6 +115,10 @@ flowchart TD
 ```
 
 On redelivery, the worker locks the order and checks its status, pending offers, assignment and archived failures. Repeated processing failures route to the dead-letter queue. The failure handler checks for a successful or scheduled dispatch before archiving a failure.
+
+The relay has a dedicated scheduler thread. Expiry and stranded-order recovery share two other threads. Broker probes, metrics and session cleanup use the two maintenance threads. All three pools still share the application's database connections. Fixed delays are measured from completion, so a slow job does not overlap its next invocation.
+
+One PostgreSQL statement claims up to 32 due outbox rows using a batch UUID and sets their next eligible time 30 seconds ahead. The statement commits before publication. After sending, the relay waits up to three seconds for the batch of confirms together. This budget excludes the send calls. An acknowledged, routed batch deletes only matching claims. Failure makes rows still owned by that batch due again. Retry and expiry replace the due time and clear ownership, so late confirmation cannot erase a new retry. A crash or a send lasting beyond the lease can cause another publication. Consumers must remain idempotent.
 
 The search window defaults to 900 seconds from READY or the last operator retry. The first eligible search after the deadline archives DISPATCH_TIMEOUT. Operators can [retry or close an incident](DEPLOYMENT.md#operator-recovery). Retry moves the failed row into dispatch_recoveries and commits an outbox entry under the order lock. The relay includes the most recent resolved failure ID in the dispatch-generation header so an older dead letter cannot close the new search window. The message body remains the order UUID.
 
@@ -143,6 +148,8 @@ stateDiagram-v2
 ```
 
 ## Tracking
+
+The order detail endpoint reads the order, payment, assignment, items and history in one read-only repeatable-read transaction. Customer ETA uses that same order and assignment after the transaction ends. GPS remains an independent Redis sample. Each SSE tick takes a new snapshot.
 
 ```mermaid
 sequenceDiagram

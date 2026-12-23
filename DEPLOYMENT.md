@@ -62,7 +62,7 @@ Flyway applies the schema on startup. This switches databases without copying ex
 4. Terminate HTTPS at a trusted reverse proxy. Forward bearer credentials. Configure a streaming response timeout greater than 130 seconds and turn off response buffering for the tracking endpoint. Set `CORS_ORIGINS` to a comma-separated list if browser clients on other origins require access.
 5. Use `/actuator/health/readiness` for traffic admission and `/actuator/health/liveness` for process checks. Record HTTP metrics, outbox backlog, Rabbit queue depth, failed jobs and connection pool utilization. IP rate limiting keys on the actual peer address. A shared ingress needs corresponding edge limits or trusted proxy configuration.
 6. Back up PostgreSQL and broker data and test restore. Keep the JWT key and webhook secret in the recovery plan. Changing the JWT key invalidates outstanding tokens. Roll out compatible migrations before mixed-version application instances serve traffic.
-7. Assign an operator to review failed jobs and unfinished orders. Follow [operator recovery](#operator-recovery) after all API and worker replicas have V8 support. Older consumers do not recognize the retry generation header.
+7. Assign an operator to review failed jobs and unfinished orders. Follow [operator recovery](#operator-recovery) after upgrading all API and worker replicas. Before enabling V9 relays, drain and stop older workers. Older retry writers cannot clear an in-flight claim. Allow 30 seconds for abandoned claims to become eligible again, plus polling and processing time. Include index creation on assignments in the migration maintenance budget.
 
 ### Operator recovery
 

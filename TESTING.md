@@ -98,7 +98,7 @@ Start the [Compose stack](README.md#local-demo) with evaluation enabled. From th
 python simulator/run.py
 ```
 
-The runner uses Python's standard library. It reads the signing secret from the process environment or the project-local `.env`. It creates actors through the public evaluation endpoint. It sends GPS updates, repeats order requests, signs each payment, drives restaurant transitions, polls riders, rejects an offer, lets another expire and tries to accept each successful assignment twice. It retrieves SSE snapshots and verifies each final rider against the customer-visible order. The evaluation report checks historical concurrency using assignment and completion timestamps. Counts refer to the order IDs in that run.
+The runner uses Python's standard library. It reads the signing secret from the process environment or the project-local `.env`. It creates actors through the public evaluation endpoint. It sends GPS updates, repeats order requests, signs each payment, drives restaurant transitions, polls riders, rejects an offer, lets another expire and tries to accept each successful assignment twice. It retrieves SSE snapshots and verifies each final rider against the customer-visible order. The evaluation report checks workload at acceptance using [V9 snapshots](MIGRATIONS.md#check-delivery-invariants). Counts refer to the order IDs in that run.
 
 The run exits nonzero on incomplete delivery, duplicate assignments, capacity violations or unexpected HTTP errors. The terminal report is also stored in `reports/simulation.json`. Client-observed latencies include polling cadence and the initial burst of order creation. Database intervals measure READY to first offer and READY to acceptance. Run the simulator in a dedicated evaluation environment because it creates persistent accounts and order history.
 
@@ -167,6 +167,8 @@ Both database audits reported zero duplicate assignments, capacity violations an
 
 ## Dispatch recovery
 
+Phase 2 regression tests in PlatformTest block the relay scheduler while an expired offer supersedes a claim, recover an abandoned claim, pause a detail request during cancellation, race login and refresh against account disablement, and verify that a later capacity reduction does not change a recorded workload. The blocking tests require disposable PostgreSQL containers. They use explicit database locks and observe waiting connections.
+
 PlatformTest checks account disablement during kitchen and rider work, operator closure at three stages, search timeout with a previously offered rider, concurrent retries of one failure, stale dead letters and RabbitMQ delivery after recovery. The OpenAPI test checks the original 37 operations and two admin actions, required headers and tracking response media type. The timeout fixture ages the READY timestamp so the test does not wait for the full production window.
 
 The dispatch recovery test starts with an aged READY order without an outbox entry. It checks for two unsuccessful searches before adding a rider and verifying that one offer arrives. The recovery scheduler runs every 30 seconds. Orders with a recent attempt, pending offer, assignment, scheduled job or archived terminal failure are excluded.
@@ -181,7 +183,7 @@ Import `postman/TomatoLive.postman_collection.json`. Set a Postman environment v
 
 Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client opens 2,000 simultaneous subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
 
-Run `python -u simulator/run.py --endurance --orders 50000` from the repository root for the 24-hour test. It creates persistent evaluation accounts, rotates refresh tokens in memory on a staggered schedule, and sends an order every 1.728 seconds. Keep the host and Docker running. Each run has its own `reports/endurance-*/progress.json` checkpoint updated every ten scheduled orders. Only a final passed state indicates completion. The runner stops on a scheduling gap above 60 seconds. Its final audits use groups of 1,000 orders. Capacity overlaps across group boundaries require a separate full-run database check.
+Run `python -u simulator/run.py --endurance --orders 50000` from the repository root for the 24-hour test. It creates persistent evaluation accounts, rotates refresh tokens in memory on a staggered schedule, and sends an order every 1.728 seconds. Keep the host and Docker running. Each run has its own `reports/endurance-*/progress.json` checkpoint updated every ten scheduled orders. Only a final passed state indicates completion. The runner stops on a scheduling gap above 60 seconds. Its final audits use groups of 1,000 orders. V9 workload snapshots include active work across group boundaries. Legacy rows still require separate reconciliation.
 
 Provider quota exhaustion triggers a cooldown of at least 15 minutes per application instance. For a transient HTTP 429, the service uses a numeric `Retry-After` value or defaults to 60 seconds. During the cooldown, support checks ownership and returns current order facts through the local fallback.
 

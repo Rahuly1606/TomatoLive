@@ -18,7 +18,7 @@ class OrderController {
     @GetMapping("/{id}") Map<String,Object> details(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
         Actor actor=Actor.from(jwt);
         var view=orders.details(actor,id);
-        if(actor.role().equals("CUSTOMER")) view.put("eta_minutes",tracking.snapshot(actor,id).eta_minutes());
+        if(actor.role().equals("CUSTOMER")) view.put("eta_minutes",tracking.etaForDetails(view));
         return view;
     }
     @GetMapping List<Map<String,Object>> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="") String status) {

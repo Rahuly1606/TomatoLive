@@ -31,7 +31,7 @@ public class DispatchService {
         // A fast consumer can finish before the relay removes the original outbox row.
         db.sql("""
             insert into outbox(order_id,due) values(?,now()+make_interval(secs=>?))
-            on conflict(order_id) do update set due=excluded.due
+            on conflict(order_id) do update set due=excluded.due,claim_id=null
             """)
             .params(order,seconds).update();
     }
@@ -170,12 +170,17 @@ public class DispatchService {
                     returning order_id,rider_id
                 ), assigned as (
                     insert into assignments(order_id,rider_id) select order_id,rider_id from accepted returning order_id
+                ), load_at_acceptance as (
+                    insert into assignment_load(order_id,occupied,capacity)
+                    select a.order_id,1+(select count(*) from assignments d
+                        where d.rider_id=r.id and d.completed_at is null),r.capacity
+                    from assigned a join riders r on r.id=?
                 ), recorded as (
                     insert into dispatch_attempts(order_id,reason) select order_id,'ASSIGNED' from assigned
                 )
                 insert into notifications(user_id,order_id,kind)
                 select o.customer_id,o.id,'RIDER_ASSIGNED' from orders o join assigned a on a.order_id=o.id
-                """).param(offer).update();
+                """).params(offer,rider).update();
             if(changed!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
             if(active>1) pairAtPickup(order,rider);
             logAttempt(order,"ASSIGNED");
@@ -217,7 +222,7 @@ public class DispatchService {
     }
     // Recover stranded orders after a restart or a lost broker delivery. Leave terminal
     // failures for operator review and allow recently published messages time to arrive.
-    @Scheduled(fixedDelay=30000) @Transactional
+    @Scheduled(scheduler="sweepScheduler",fixedDelay=30000) @Transactional
     public void recoverStrandedOrders() {
         db.sql("""
             insert into outbox(order_id)
@@ -232,7 +237,7 @@ public class DispatchService {
             on conflict(order_id) do nothing
             """).update();
     }
-    @Scheduled(fixedDelay=750) @Transactional
+    @Scheduled(scheduler="sweepScheduler",fixedDelay=750) @Transactional
     public void expire() {
         var expired=db.sql("""
             with due as materialized (
@@ -248,7 +253,7 @@ public class DispatchService {
                 select order_id,'EXPIRED' from expired
             )
             insert into outbox(order_id,due) select order_id,now() from expired
-            on conflict(order_id) do update set due=excluded.due returning order_id
+            on conflict(order_id) do update set due=excluded.due,claim_id=null returning order_id
             """).query(UUID.class).list();
         expired.forEach(order->logAttempt(order,"EXPIRED"));
     }

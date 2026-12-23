@@ -55,13 +55,16 @@ class EvaluationController {
     @PostMapping("/api/eval/report") Map<String,Object> report(@Valid @RequestBody Report report) {
         return db.sql("""
             with selected as (select * from assignments where order_id in (:ids)),
-            moments as (
-              select rider_id,assigned_at at,1 delta from selected
-              union all select rider_id,completed_at,-1 from selected where completed_at is not null
+            legacy as (
+              select s.* from selected s where not exists(select 1 from assignment_load l where l.order_id=s.order_id)
+            ), moments as (
+              select rider_id,assigned_at at,1 delta from legacy
+              union all select rider_id,completed_at,-1 from legacy where completed_at is not null
             ), workload as (
               select rider_id,sum(delta) over(partition by rider_id order by at,delta rows unbounded preceding) used from moments
             )
-            select (select count(*) from workload w join riders r on r.id=w.rider_id where w.used>r.capacity) capacity_violations,
+            select (select count(*) from assignment_load where order_id in (:ids) and occupied>capacity)
+                 + (select count(*) from workload w join riders r on r.id=w.rider_id where w.used>r.capacity) capacity_violations,
             (select count(*)-count(distinct order_id) from selected) duplicate_assignments,
             (select count(*) from offers where order_id in (:ids) and status='EXPIRED') expired_offers,
             (select count(*) from offers where order_id in (:ids) and status='REJECTED') rejected_offers,

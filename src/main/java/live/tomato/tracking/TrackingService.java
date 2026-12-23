@@ -41,11 +41,17 @@ public class TrackingService {
             where o.id=? and (o.customer_id=? or ?)
             """).params(order,actor.id(),"ADMIN".equals(actor.role())).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
     }
-    private Snapshot snapshot(UUID order,Map<String,Object> row) {
+    // Use the already authorized order view. Only GPS is sampled outside PostgreSQL.
+    public Integer etaForDetails(Map<String,Object> row) {
         String status=(String)row.get("status");
         UUID rider=(UUID)row.get("rider_id");
-        boolean finished=Set.of("DELIVERED","CANCELLED").contains(status);
-        var gps=rider==null || finished?null:locations.latest(rider).orElse(null);
+        return estimate(row,status,rider,currentPosition(status,rider));
+    }
+    private Locations.Ping currentPosition(String status,UUID rider) {
+        return rider==null || Set.of("DELIVERED","CANCELLED").contains(status)
+            ? null : locations.latest(rider).orElse(null);
+    }
+    private Integer estimate(Map<String,Object> row,String status,UUID rider,Locations.Ping gps) {
         double pickupLat=(double)row.get("pickup_lat"),pickupLng=(double)row.get("pickup_lng");
         double lat=(double)row.get("latitude"),lng=(double)row.get("longitude");
         double km=distance(pickupLat,pickupLng,lat,lng);
@@ -57,6 +63,14 @@ public class TrackingService {
         Integer eta=(int)Math.max(1,Math.ceil(km*60/speed)+handling);
         if(rider!=null && gps==null || status.equals("CANCELLED")) eta=null;
         if(status.equals("DELIVERED")) eta=0;
+        return eta;
+    }
+    private Snapshot snapshot(UUID order,Map<String,Object> row) {
+        String status=(String)row.get("status");
+        UUID rider=(UUID)row.get("rider_id");
+        boolean finished=Set.of("DELIVERED","CANCELLED").contains(status);
+        var gps=currentPosition(status,rider);
+        Integer eta=estimate(row,status,rider,gps);
         String delay=classify(row,status,rider,gps!=null).description;
         Boolean online=rider==null || finished?null:Boolean.TRUE.equals(row.get("available")) && gps!=null;
         return new Snapshot(order,status,rider,gps,online,eta,(String)row.get("payment_status"),delay);
@@ -82,7 +96,7 @@ public class TrackingService {
                 case "NO_ELIGIBLE_RIDER" -> Delay.NO_ELIGIBLE_RIDER;
                 case "EXPIRED" -> Delay.OFFER_EXPIRED;
                 case "OFFERED" -> Delay.OFFER_PENDING;
-            case "QUEUE_FAILURE","DISPATCH_TIMEOUT" -> Delay.DISPATCH_FAILURE;
+                case "QUEUE_FAILURE","DISPATCH_TIMEOUT" -> Delay.DISPATCH_FAILURE;
                 default -> Delay.UNASSIGNED;
             } : !fresh?Delay.LOCATION_UNAVAILABLE:(int)row.get("active")>1?Delay.MULTIPLE_ORDERS:Delay.IN_TRANSIT;
         };

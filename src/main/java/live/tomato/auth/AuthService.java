@@ -47,14 +47,26 @@ public class AuthService {
     public Tokens login(String email,String password) {
         Account a=accounts.findByEmail(email.toLowerCase(Locale.ROOT)).orElse(null);
         boolean canLogin=a!=null && !SESSION_ONLY.equals(a.passwordHash);
-        if (!passwords.matches(password,canLogin?a.passwordHash:dummyHash) || !canLogin || !a.enabled)
+        // Recheck after BCrypt and hold the account lock through session insertion.
+        if (!passwords.matches(password,canLogin?a.passwordHash:dummyHash) || !canLogin || !a.enabled ||
+                db.sql("select id from accounts where id=? and enabled for share")
+                    .param(a.id).query(UUID.class).optional().isEmpty())
             throw new ResponseStatusException(UNAUTHORIZED,"Invalid credentials");
         return issue(a);
     }
     @Transactional
     public Tokens refresh(String token) {
-        UUID account=db.sql("delete from sessions where refresh_hash=? and expires_at>now() returning account_id")
-            .param(hash(token)).query(UUID.class).optional().orElseThrow(()->new ResponseStatusException(UNAUTHORIZED,"Invalid refresh token"));
+        // Disablement locks the account before deleting sessions. Use the same order
+        // here, then consume the token exactly once even with competing refreshes.
+        String digest=hash(token);
+        UUID account=db.sql("""
+            select a.id from accounts a join sessions s on s.account_id=a.id
+            where s.refresh_hash=? and a.enabled and s.expires_at>clock_timestamp() for share of a
+            """).param(digest).query(UUID.class).optional()
+            .orElseThrow(()->new ResponseStatusException(UNAUTHORIZED,"Invalid refresh token"));
+        if(db.sql("delete from sessions where refresh_hash=? and account_id=? and expires_at>clock_timestamp()")
+                .params(digest,account).update()!=1)
+            throw new ResponseStatusException(UNAUTHORIZED,"Invalid refresh token");
         return issue(accounts.findById(account).filter(a->a.enabled).orElseThrow(()->new ResponseStatusException(UNAUTHORIZED,"Inactive account")));
     }
     private Tokens issue(Account a) {
