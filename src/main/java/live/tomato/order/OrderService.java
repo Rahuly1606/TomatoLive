@@ -111,17 +111,14 @@ public class OrderService {
                 insert into order_history(order_id,status,reason) select id,status,? from changed
             ), queued as (
                 insert into outbox(order_id) select id from changed where status='READY'
+            ), completed as (
+                update assignments a set completed_at=now() from changed c
+                where c.status='DELIVERED' and a.order_id=c.id returning a.rider_id
+            ), released as (
+                update riders r set active=r.active-1 from completed c where r.id=c.rider_id
             )
             insert into notifications(user_id,order_id,kind) select customer_id,id,status from changed
             """).param(next).param(id).param(3,change.reason,java.sql.Types.VARCHAR).update();
-        if(next.equals("DELIVERED")) {
-            db.sql("""
-                with completed as (
-                    update assignments set completed_at=now() where order_id=? returning rider_id
-                )
-                update riders set active=active-1 from completed where riders.id=completed.rider_id
-                """).param(id).update();
-        }
     }
     public Map<String,Object> details(Actor actor,UUID id) {
         var order=db.sql("""

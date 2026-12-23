@@ -49,9 +49,22 @@ public class DispatchService {
                 union all select 1 from offers where order_id=? and status='PENDING'
                 union all select 1 from failed_dispatch_jobs where order_id=?)
             """).params(order,order,order).query(Boolean.class).single()) return;
+        boolean surge=false;
+        for(int pass=0;pass<2;pass++) {
+            var selection=selectRider(order,o);
+            surge=(boolean)selection.get("surge");
+            UUID rider=(UUID)selection.get("rider");
+            if(rider!=null && offer(order,rider,surge)) return;
+            // Refresh both snapshots once if the slot vanished or all candidates were locked.
+            if(!(boolean)selection.get("has_slots")) break;
+        }
+        attempt(order,"NO_ELIGIBLE_RIDER",surge);
+        retry(order,surge?3:15);
+    }
+    private Map<String,Object> selectRider(UUID order,Map<String,Object> o) {
         var ranked=locations.ranked((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
         // Demand is restaurant-local. A pending offer already consumes a potential slot.
-        var selection=db.sql("""
+        return db.sql("""
                 with reserved as (
                     select rider_id,count(*) slots from offers
                     where status='PENDING' and expires_at>statement_timestamp() group by rider_id
@@ -69,7 +82,7 @@ public class DispatchService {
                     and not exists(select 1 from offers f where f.order_id=o.id and f.status='PENDING')
                     and not exists(select 1 from failed_dispatch_jobs j where j.order_id=o.id)
                 )
-                select p.surge,(
+                select p.surge,exists(select 1 from supply where slots>0) has_slots,(
                     select r.id from supply s join riders r on r.id=s.id
                     where s.slots>0 and r.available and r.active<r.capacity
                     and not exists(select 1 from offers where order_id=? and rider_id=r.id)
@@ -78,10 +91,10 @@ public class DispatchService {
                 ) rider from pressure p
                 """).params(ranked.ids(),ranked.distances(),
                     o.get("restaurant_id"),order).query().singleRow();
-        UUID rider=(UUID)selection.get("rider");
-        boolean surge=(boolean)selection.get("surge");
+    }
+    private boolean offer(UUID order,UUID rider,boolean surge) {
         // Recheck after acquiring the rider lock in case another search just committed.
-        if(rider!=null && locations.isFresh(rider) && db.sql("""
+        if(locations.isFresh(rider) && db.sql("""
             with offered as (
                 insert into offers(id,order_id,rider_id,status)
                 select ?,?,r.id,'PENDING' from riders r where r.id=?
@@ -100,10 +113,9 @@ public class DispatchService {
                     if(listener!=null) listener.countDown();
                 }
             });
-            return;
+            return true;
         }
-        attempt(order,"NO_ELIGIBLE_RIDER",surge);
-        retry(order,surge?3:15);
+        return false;
     }
     @Transactional
     public void decide(UUID rider,UUID offer,boolean accept) {

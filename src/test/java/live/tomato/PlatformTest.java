@@ -34,7 +34,8 @@ class PlatformTest {
     @Autowired TestRestTemplate http;
     @Autowired live.tomato.auth.AuthService auth;
     @Autowired live.tomato.order.OrderService orders;
-    @Autowired live.tomato.rider.Locations locations;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    live.tomato.rider.Locations locations;
     @Autowired live.tomato.dispatch.DispatchService dispatch;
     @Autowired live.tomato.payment.WebhookService payments;
     @Autowired org.springframework.jdbc.core.simple.JdbcClient db;
@@ -369,6 +370,22 @@ class PlatformTest {
         dispatch.decide(next,(UUID)dispatch.pending(next).getFirst().get("offer_id"),false);
         assertThat(db.sql("select status from offers where id=?").param(offer).query(String.class).single()).isEqualTo("EXPIRED");
         assertThat(db.sql("select count(*) from assignments where order_id=?").param(order).query(Long.class).single()).isZero();
+    }
+    @Test void staleSelectionUsesNextFreshRiderWithoutBackoff(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',-37,40,true)").param(shop).update();
+        UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        UUID first=fixtureRider(true,-37.001), second=fixtureRider(true,-37.002);
+        org.mockito.Mockito.doAnswer(call->{
+            cache.delete("location:"+first);
+            return call.callRealMethod();
+        }).when(locations).isFresh(first);
+        dispatch.search(order);
+        assertThat(dispatch.pending(first)).isEmpty();
+        assertThat(dispatch.pending(second)).extracting(row->row.get("order_id")).containsExactly(order);
+        assertThat(db.sql("select reason from dispatch_attempts where order_id=?")
+            .param(order).query(String.class).list()).containsExactly("OFFERED");
+        assertThat(db.sql("select count(*) from outbox where order_id=?").param(order).query(Long.class).single()).isZero();
     }
     @Test void unavailableRiderSchedulesRepeatedSearchUntilOneComesOnline() {
         UUID shop=fixtureAccount("RESTAURANT");
