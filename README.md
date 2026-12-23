@@ -2,7 +2,7 @@
 
 **Order dispatch and live delivery tracking for one city** · India AI Open, Round 2 · Backend
 
-[Open live Swagger UI](https://tomatolive-rahuly1606.onrender.com/docs) · [Check readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) · [OpenAPI JSON](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) · [Architecture and data model](ARCHITECTURE.md)
+[Open live Swagger UI](https://tomatolive-rahuly1606.onrender.com/docs) · [Check readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) · [OpenAPI JSON](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) · [Architecture and data model](ARCHITECTURE.md) · [Run locally with Docker](#local-demo)
 
 A customer orders lunch. Once payment succeeds and the restaurant marks the food ready, a RabbitMQ worker offers the order to the nearest eligible rider. The customer follows the rider and ETA over Server-Sent Events (SSE). PostgreSQL enforces assignments and capacity even when riders respond concurrently.
 
@@ -113,32 +113,84 @@ For an **admin review on a local stack**, set `BOOTSTRAP_ADMIN=true`, a new `ADM
 
 ## Local demo
 
-Requires Docker with Compose v2. Python 3.10+ runs the following setup and simulator. No host Java installation or OpenAI key is needed for this path. Run each command from the repository root after cloning. On Windows, substitute `py -3` if necessary.
+**Start here for a local review.** Docker Compose builds Spring Boot and starts PostgreSQL, Redis and RabbitMQ on a private network. The backend listens on `127.0.0.1:8080`. Local data stays separate from the Render demo. Flyway initializes the schema on startup.
+
+Use Docker Desktop with Linux containers or Docker Engine with a recent Compose plugin. Allow several minutes for the first build. It needs internet access to download images and dependencies. Java, Maven, a cloud account and an AI key are optional. The commands below work in PowerShell, Bash or Zsh. On Windows, use `py -3` if `python` is unavailable. If you don't have Python, use the [Docker-only commands](#docker-only-commands).
+
+### Start a fresh checkout
+
+Use Python 3.10 or newer. If you've already cloned the repository, start in the folder containing `compose.yaml` and skip the first two lines. Run setup only once.
 
 ```sh
 git clone https://github.com/Rahuly1606/TomatoLive.git
 cd TomatoLive
-```
-
-Create a local `.env` from [the template](.env.example). This command creates independent random secrets and enables evaluation. It refuses to overwrite an existing file.
-
-```sh
+docker compose version
 python simulator/setup_demo.py
-```
-
-If you already have a file, retain its secrets and enable evaluation for the simulator. Keep `.env` out of Git.
-
-```sh
+docker compose config --quiet
 docker compose up --build -d --wait
 docker compose ps
-python simulator/run.py --orders 1 --customers 1 --restaurants 1 --riders 1 --timeout 90
 ```
 
-Look for `created`, `paid`, `assigned` and `delivered` all equal to **1**, with `errors: []` in `reports/simulation.json`. The simulator signs the payment, sends GPS, checks the SSE snapshot and verifies the final rider and delivery. It reads `PAYMENT_WEBHOOK_SECRET` from the shell first, then from `.env`. Use the same value as the server.
+The setup script reads [.env.example](.env.example), generates random credentials and enables the test endpoints. It leaves an existing `.env` untouched. Keep that file private. For an existing stack, retain the original passwords and check that `EVAL_ENABLED=true`. Shell variables override values from `.env`.
 
-Open [Swagger UI](http://localhost:8080/docs), [OpenAPI JSON](http://localhost:8080/v3/api-docs), or [readiness](http://localhost:8080/actuator/health/readiness). Compose publishes the backend on loopback. The application runs Flyway migrations on startup. PostgreSQL and RabbitMQ use named volumes. A Redis restart requires riders to send fresh GPS updates. Stop the stack with `docker compose down`.
+Expect **four healthy services** named `backend`, `postgres`, `redis` and `rabbit`. Open [local Swagger](http://127.0.0.1:8080/docs), [readiness](http://127.0.0.1:8080/actuator/health/readiness) or [OpenAPI JSON](http://127.0.0.1:8080/v3/api-docs). Readiness should return `{"status":"UP"}`. For a manual review, follow [test logins](#test-logins) in local Swagger.
 
-For local Java development point `DATABASE_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_URL`, and `RABBITMQ_URL` at reachable services. Set `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` in the process environment. Run `mvn spring-boot:run` with Maven 3.9 and JDK 21. Compose reads its own environment file.
+### Verify the local API
+
+Run these commands from the repository root. Leave off `--live` so all requests go to the local stack.
+
+```sh
+python simulator/review.py --check-only
+python simulator/review.py
+```
+
+The first command checks the public contract without writing data. The second creates four synthetic orders, signs mock payments, tests rider capacity and batching, and verifies delivery. Expect four `PASS delivered` lines, a cleared route and a successful exit. The client reads `PAYMENT_WEBHOOK_SECRET` from the shell or the generated `.env`. With no model key, `local` and `fallback True` are expected. This checks the order facts. To test model tool selection locally, configure `GROQ_API_KEY` in your private `.env` and run `docker compose up -d --wait` again.
+
+### Docker-only commands
+
+From a fresh checkout, use this sequence **instead of** the Python setup above. Docker runs the Python interpreter in temporary containers. The setup container writes the generated `.env` to the checkout. The test container mounts it read-only and shares the backend's network so that `localhost:8080` reaches the API.
+
+```sh
+docker run --rm --mount "type=bind,source=$PWD,target=/work" --workdir /work python:3.12-alpine python simulator/setup_demo.py
+docker compose config --quiet
+docker compose up --build -d --wait
+docker compose ps
+docker run --rm --network "container:$(docker compose ps -q backend)" --mount "type=bind,source=$PWD,target=/work,readonly" --workdir /work python:3.12-alpine python simulator/review.py
+```
+
+For a read-only API check, append `--check-only` to the last command before running it.
+
+On Linux, add `--user "$(id -u):$(id -g)"` immediately after `docker run` on the setup line to create the file as your own user. If `.env` already exists, skip that line.
+
+### Additional local checks
+
+| Goal | Command from the repository root | Expected result |
+|---|---|---|
+| One delivery with a saved report | `python simulator/run.py --orders 1 --customers 1 --restaurants 1 --riders 1 --timeout 90` | In `reports/simulation.json`, one created, paid, assigned and delivered order, with `errors: []` |
+| Live tracking | `python simulator/run.py --verify-tracking` | SSE snapshot, changing coordinates, decreasing ETA and completion |
+| G2 simulator | `python simulator/run.py --orders 200 --riders 100 --restaurants 10 --customers 100 --timeout 420` | 200 deliveries with a pool of 100 moving riders |
+| Java regression tests | `mvn -B -ntp verify` | Maven runs tests against disposable Testcontainers services. This path requires Java 21, Maven 3.9+ and Docker. |
+
+Run simulations one at a time. Wait at least 60 seconds between runs in the same area so previous riders go offline. The image build skips the Java test suite. Use the Maven command above to run it separately.
+
+### Stop, restart and troubleshoot
+
+```sh
+docker compose down
+docker compose up -d --wait
+```
+
+The first command stops and removes the containers. Run the second when you want to restart. PostgreSQL and RabbitMQ retain their named volumes. Redis locations are temporary, so send new GPS pings or create fresh actors. Keep the same `.env` when restarting.
+
+| Symptom | What to check |
+|---|---|
+| Cannot connect to Docker | Start Docker Desktop or the Docker daemon. Run `docker info` and `docker compose version`. |
+| Port 8080 is already in use | Check `docker ps`. To keep another service running, use an isolated checkout and change only the host binding in `compose.yaml` to `127.0.0.1:18080:8080`. Open [Swagger on 18080](http://127.0.0.1:18080/docs) and pass `--url http://127.0.0.1:18080` to `simulator/run.py`. The Docker-only client still uses internal port 8080. Host-side `review.py` expects 8080. |
+| A service stays unhealthy | Run `docker compose ps -a` and `docker compose logs --tail 80 backend postgres redis rabbit`. Verify that the original database and broker credentials match the existing volumes. |
+| Actor creation fails | Check `EVAL_ENABLED=true`, then run `docker compose up -d --wait`. For HTTP 429, wait for the quota to reset. |
+| Webhook returns 401 | Use the local mock secret, check for a conflicting shell variable and verify that the system clock is accurate. |
+
+For direct Java development, point `DATABASE_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_URL` and `RABBITMQ_URL` at reachable services. Set `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` in the process environment before running `mvn spring-boot:run`. The default Compose file publishes only the API port.
 
 ## Walk through one order
 
