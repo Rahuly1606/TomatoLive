@@ -52,16 +52,15 @@ public class OrderService {
             values(?,?,?,?,?,?,?,?,?,?,?,?,'PLACED')
             """).params(id,a.id(),request.restaurant_id,p.address(),p.latitude(),p.longitude(),restaurant.get("latitude"),restaurant.get("longitude"),subtotal,tax,delivery,total).update();
         for(Priced l:lines) db.sql("insert into order_items values(?,?,?,?,?)").params(id,l.id,l.name,l.price,l.quantity).update();
-        db.sql("insert into payments(order_id,status) values(?,'PENDING')").param(id).update();
-        history(id,"PLACED",null);
-        notifyUser(request.restaurant_id,id,"NEW_ORDER");
+        db.sql("""
+            with payment as (
+                insert into payments(order_id,status) values(?,'PENDING') returning order_id
+            ), recorded as (
+                insert into order_history(order_id,status) select order_id,'PLACED' from payment returning order_id
+            )
+            insert into notifications(user_id,order_id,kind) select ?,order_id,'NEW_ORDER' from recorded
+            """).params(id,request.restaurant_id).update();
         return new Created(id,"PLACED",total);
-    }
-    void history(UUID id,String status,String reason) {
-        db.sql("insert into order_history(order_id,status,reason) values(?,?,?)").param(id).param(status).param(3,reason,java.sql.Types.VARCHAR).update();
-    }
-    void notifyUser(Object user,UUID order,String kind) {
-        db.sql("insert into notifications(user_id,order_id,kind) values(?,?,?)").params(user,order,kind).update();
     }
     @Transactional
     public void change(Actor actor,UUID id,Change change) {
@@ -90,10 +89,16 @@ public class OrderService {
             default -> false;
         };
         if(!valid) throw new ResponseStatusException(CONFLICT,"Transition unavailable from "+old);
-        db.sql("update orders set status=?,updated_at=now() where id=?").params(next,id).update();
-        history(id,next,change.reason);
-        notifyUser(o.get("customer_id"),id,next);
-        if(next.equals("READY")) db.sql("insert into outbox(order_id) values(?)").param(id).update();
+        db.sql("""
+            with changed as (
+                update orders set status=?,updated_at=now() where id=? returning id,customer_id,status
+            ), recorded as (
+                insert into order_history(order_id,status,reason) select id,status,? from changed
+            ), queued as (
+                insert into outbox(order_id) select id from changed where status='READY'
+            )
+            insert into notifications(user_id,order_id,kind) select customer_id,id,status from changed
+            """).param(next).param(id).param(3,change.reason,java.sql.Types.VARCHAR).update();
         if(next.equals("DELIVERED")) {
             db.sql("update assignments set completed_at=now() where order_id=?").param(id).update();
             db.sql("update riders set active=active-1 where id=?").param(actor.id()).update();

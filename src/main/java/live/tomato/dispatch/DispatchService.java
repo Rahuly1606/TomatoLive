@@ -80,9 +80,11 @@ public class DispatchService {
     }
     @Transactional
     public void decide(UUID rider,UUID offer,boolean accept) {
-        UUID order=db.sql("select order_id from offers where id=? and rider_id=?").params(offer,rider).query(UUID.class).optional()
+        UUID order=db.sql("""
+            select o.id from offers f join orders o on o.id=f.order_id
+            where f.id=? and f.rider_id=? for update of o
+            """).params(offer,rider).query(UUID.class).optional()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown offer"));
-        db.sql("select id from orders where id=? for update").param(order).query(UUID.class).single();
         if(accept) {
             int reserved=db.sql("""
                 update riders set active=active+1 where id=? and available and active<capacity and exists(select 1 from accounts where id=? and enabled)
@@ -92,9 +94,14 @@ public class DispatchService {
         if(db.sql("update offers set status=? where id=? and status='PENDING' and expires_at>clock_timestamp()")
             .params(accept?"ACCEPTED":"REJECTED",offer).update()!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
         if(accept) {
-            db.sql("insert into assignments(order_id,rider_id) values(?,?)").params(order,rider).update();
+            db.sql("""
+                with assigned as (
+                    insert into assignments(order_id,rider_id) values(?,?) returning order_id
+                )
+                insert into notifications(user_id,order_id,kind)
+                select o.customer_id,o.id,'RIDER_ASSIGNED' from orders o join assigned a on a.order_id=o.id
+                """).params(order,rider).update();
             pairAtPickup(order,rider);
-            db.sql("insert into notifications(user_id,order_id,kind) select customer_id,id,'RIDER_ASSIGNED' from orders where id=?").param(order).update();
         } else retry(order,0);
         attempt(order,accept?"ASSIGNED":"REJECTED");
     }
