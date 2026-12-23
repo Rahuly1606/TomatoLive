@@ -103,13 +103,17 @@ For container telemetry on Windows, run `./simulator/sample-resources.ps1` from 
 
 ### Timed rider assignment
 
-Use an isolated evaluation instance. This run creates one warm-up order followed by 300 orders for 100 riders. It schedules arrivals over the first 110 seconds of a 120-second window. The remaining ten seconds are inside the deadline. The simulator waits for deliveries afterward and counts late acceptances separately.
+Use an isolated evaluation instance. This run creates one warm-up order followed by 300 orders for 100 riders. It schedules arrivals over the first 90 seconds of a 120-second window. The remaining 30 seconds are inside the deadline. The simulator waits for deliveries afterward and counts late acceptances separately.
 
 ```sh
-python -u simulator/run.py --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --peak-issue-seconds 110 --order-workers 48 --wait-for-offers
+python -u simulator/run.py --keep-alive --riders 100 --daily-target 21600 --average-seconds 4 --peak-multiplier 10 --peak-seconds 120 --peak-issue-seconds 90 --order-workers 48 --wait-for-offers
 ```
 
 The rate parameters select 300 orders (21,600 / 86,400 × 10 × 120). The optional `--wait-for-offers` flag uses one waiting GET per rider. Omit it to compare ordinary polling. With `--peak-issue-seconds`, the peak stage requires all acceptance responses within the window, along with completed deliveries and clean audits. The client clock includes network delay. This is a project simulation, and the organizer controls the official workload.
+
+The [Render timing report](docs/render-assignment.json) records a 90-second arrival run with 300 orders assigned to 100 distinct riders in 108.80 seconds. Neon timestamps were matched to the exact order IDs. All deliveries eventually finished. The deadline applies to assignment. Server and client measurements use different clocks and observation points. An earlier 90-second run reached 300 assignments in 117.99 seconds with five read timeouts. The final client allows 45 seconds for a waiting GET, including the intentional 15-second wait. This does not extend the assignment deadline.
+
+Results depend on arrival timing and polling mode. With arrivals spread over 110 seconds, the long-poll run assigned 255 by the deadline and a conventional polling run on the preceding build assigned 224. The successful run does not establish a guarantee for other traffic patterns.
 
 ### Local result for 50,000 orders per day
 

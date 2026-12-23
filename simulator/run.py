@@ -191,7 +191,9 @@ def track_once(oid):
 def poll(rider):
     path = f"/api/riders/{rider['id']}/offers"
     query = "?waitForOffer=true" if args.wait_for_offers else ""
-    for offer in api("GET", path + query, token=rider["token"])["offers"]:
+    # A waiting GET can deliberately hold the response for 15 seconds.
+    timeout = 45 if args.wait_for_offers else 30
+    for offer in api("GET", path + query, token=rider["token"], timeout=timeout)["offers"]:
         fid, oid = offer["offer_id"], offer["order_id"]
         if oid not in ready or fid in ignored:
             continue
