@@ -39,6 +39,10 @@ class RateLimit extends OncePerRequestFilter {
         try {
             count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
         } catch (org.springframework.dao.DataAccessException unavailable) {
+            org.slf4j.LoggerFactory.getLogger(RateLimit.class).atWarn()
+                .addKeyValue("group",group)
+                .addKeyValue("cause",unavailable.getMostSpecificCause().getClass().getSimpleName())
+                .log("Redis rate check unavailable");
             retry(req,res,HttpStatus.SERVICE_UNAVAILABLE,"3","Request service temporarily unavailable");
             return;
         }

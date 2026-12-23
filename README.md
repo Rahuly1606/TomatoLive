@@ -218,7 +218,7 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 | GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `openai/gpt-oss-20b` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
-| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 4 and 10. |
+| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 6 and 12. |
 
 ## Load test results
 

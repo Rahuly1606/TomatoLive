@@ -4,11 +4,12 @@ cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
 export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
-export DB_POOL_SIZE=10 DISPATCH_WORKERS=4
-# Let the next idle worker take the next order instead of reserving it behind a slow search.
-export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=1
+export DB_POOL_SIZE=12 DISPATCH_WORKERS=6
+export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=2
+export SPRING_DATA_REDIS_TIMEOUT=3s
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"
-export RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 +A 4 +SDcpu 1 +SDio 1"
+# Let idle broker schedulers sleep on the shared CPU.
+export RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 +A 4 +SDcpu 1 +SDio 1 +sbwt none +sbwtdcpu none +sbwtdio none"
 export RABBITMQ_CONFIG_FILE="$PWD/rabbitmq.conf"
 export RABBITMQ_MNESIA_BASE="$PWD/broker"
 export RABBITMQ_LOGS=-
