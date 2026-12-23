@@ -39,6 +39,9 @@ public class Locations {
         Long changed=redis.execute(UPDATE,List.of(GEO,"location:"+rider),rider.toString(),ping.longitude.toString(),ping.latitude.toString(),Long.toString(ping.timestamp.toEpochMilli()));
         if(!Long.valueOf(1).equals(changed)) throw new ResponseStatusException(CONFLICT,"A newer location exists");
     }
+    public boolean isFresh(UUID rider) {
+        return Boolean.TRUE.equals(redis.hasKey("location:"+rider));
+    }
     public Optional<Ping> latest(UUID rider) {
         var data=redis.opsForHash().entries("location:"+rider);
         if(data.isEmpty()) return Optional.empty();

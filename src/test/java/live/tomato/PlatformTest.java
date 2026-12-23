@@ -425,6 +425,29 @@ class PlatformTest {
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30)).ignoreExceptions()
             .until(()->db.sql("select count(*) from accounts where id=?").param(id).query(Long.class).single()==1);
     }
+    @Test void bulkPricingPreservesValidationAndOrderSnapshots() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        UUID first=UUID.randomUUID(), second=UUID.randomUUID();
+        db.sql("insert into restaurants values(?,'Shop',20,20,true)").param(shop).update();
+        db.sql("insert into menu_items values(?,?,'Soup',5000),(?,?,'Rice',2500)")
+            .params(first,shop,second,shop).update();
+        var actor=new live.tomato.common.Actor(customer,"CUSTOMER");
+        var door=new live.tomato.restaurant.CatalogController.Place("Door",20.1,20.1);
+        var soup=new live.tomato.order.OrderService.Line(first,2);
+        var rice=new live.tomato.order.OrderService.Line(second,3);
+        var missing=new live.tomato.order.OrderService.Line(UUID.randomUUID(),1);
+        for(var invalid:List.of(List.of(soup,soup),List.of(rice,missing))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(()->orders.create(actor,"cart",
+                new live.tomato.order.OrderService.Create(shop,door,invalid)))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining(invalid.contains(missing)?"Unknown menu item":"Duplicate item");
+        }
+        var order=orders.create(actor,"cart",new live.tomato.order.OrderService.Create(shop,door,List.of(rice,soup)));
+        assertThat(order.total()).isEqualTo(21375);
+        db.sql("update menu_items set price=6000 where id=?").param(first).update();
+        assertThat(db.sql("select price*quantity from order_items where order_id=? order by price")
+            .param(order.id()).query(Long.class).list()).containsExactly(7500L,10000L);
+    }
     @Test void concurrentOrderRetriesShareOneCommittedResponse() throws Exception {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER"), item=UUID.randomUUID();
         db.sql("insert into restaurants values(?,'Shop',20,20,true)").param(shop).update();

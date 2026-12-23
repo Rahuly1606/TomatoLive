@@ -74,7 +74,7 @@ public class DispatchService {
         UUID rider=(UUID)selection.get("rider");
         boolean surge=(boolean)selection.get("surge");
         // Recheck after acquiring the rider lock in case another search just committed.
-        if(rider!=null && locations.latest(rider).isPresent() && db.sql("""
+        if(rider!=null && locations.isFresh(rider) && db.sql("""
             with offered as (
                 insert into offers(id,order_id,rider_id,status)
                 select ?,?,r.id,'PENDING' from riders r where r.id=?
@@ -106,10 +106,11 @@ public class DispatchService {
             """).params(offer,rider).query(UUID.class).optional()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown offer"));
         if(accept) {
-            int reserved=db.sql("""
+            int active=db.sql("""
                 update riders set active=active+1 where id=? and available and active<capacity and exists(select 1 from accounts where id=? and enabled)
-                """).params(rider,rider).update();
-            if(reserved==0 || locations.latest(rider).isEmpty()) throw new ResponseStatusException(CONFLICT,"Rider offline or capacity exhausted");
+                returning active
+                """).params(rider,rider).query(Integer.class).optional().orElse(0);
+            if(active==0 || !locations.isFresh(rider)) throw new ResponseStatusException(CONFLICT,"Rider offline or capacity exhausted");
             int changed=db.sql("""
                 with accepted as (
                     update offers set status='ACCEPTED'
@@ -124,7 +125,7 @@ public class DispatchService {
                 select o.customer_id,o.id,'RIDER_ASSIGNED' from orders o join assigned a on a.order_id=o.id
                 """).param(offer).update();
             if(changed!=1) throw new ResponseStatusException(CONFLICT,"Offer expired or already resolved");
-            pairAtPickup(order,rider);
+            if(active>1) pairAtPickup(order,rider);
             logAttempt(order,"ASSIGNED");
         } else {
             if(db.sql("update offers set status='REJECTED' where id=? and status='PENDING' and expires_at>clock_timestamp()")

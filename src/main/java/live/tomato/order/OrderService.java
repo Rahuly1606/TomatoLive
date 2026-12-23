@@ -21,12 +21,13 @@ public class OrderService {
     public record Created(UUID id,String status,long total) {}
     public record Change(@NotBlank String status,@Size(max=500) String reason) {}
     record Priced(UUID id,String name,long price,int quantity) {}
+    private record MenuRow(double latitude,double longitude,UUID id,String name,long price) {}
     @Transactional
     public Created create(Actor a,String key,Create request) {
         a.require("CUSTOMER");
         if(!key.matches("[A-Za-z0-9._:-]{1,128}")) throw new ResponseStatusException(BAD_REQUEST,"Invalid idempotency key");
         UUID id=UUID.randomUUID();
-        String payload=json.valueToTree(request).toString();
+        String payload=json.writeValueAsString(request);
         int inserted=db.sql("insert into order_keys values(?,?,?,?) on conflict do nothing").params(a.id(),key,payload,id).update();
         if(inserted==0) {
             return db.sql("""
@@ -35,31 +36,45 @@ public class OrderService {
                 """).params(a.id(),key,payload).query(Created.class).optional()
                 .orElseThrow(()->new ResponseStatusException(CONFLICT,"Key already used with different order data"));
         }
-        var restaurant=db.sql("select latitude,longitude from restaurants join accounts using(id) where id=? and available and enabled")
-            .param(request.restaurant_id).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(CONFLICT,"Restaurant unavailable"));
+        // Keep request order so duplicate and missing items fail in the same order as submitted.
+        var menu=db.sql("""
+            select r.latitude,r.longitude,m.id,m.name,m.price
+            from restaurants r join accounts a on a.id=r.id
+            cross join jsonb_array_elements(cast(? as jsonb)->'items') with ordinality as line(item,position)
+            left join menu_items m on m.restaurant_id=r.id and m.id=cast(line.item->>'item_id' as uuid)
+            where r.id=? and r.available and a.enabled order by line.position
+            """).params(payload,request.restaurant_id).query((rs,n)->new MenuRow(rs.getDouble(1),rs.getDouble(2),
+                rs.getObject(3,UUID.class),rs.getString(4),rs.getLong(5))).list();
+        if(menu.isEmpty()) throw new ResponseStatusException(CONFLICT,"Restaurant unavailable");
+        var restaurant=menu.getFirst();
         List<Priced> lines=new ArrayList<>();
         Set<UUID> seen=new HashSet<>();
-        for(Line l:request.items) {
+        for(int i=0;i<request.items.size();i++) {
+            Line l=request.items.get(i);
             if(!seen.add(l.item_id)) throw new ResponseStatusException(BAD_REQUEST,"Duplicate item");
-            lines.add(db.sql("select id,name,price,cast(? as integer) quantity from menu_items where id=? and restaurant_id=?")
-                .params(l.quantity,l.item_id,request.restaurant_id).query(Priced.class).optional().orElseThrow(()->new ResponseStatusException(BAD_REQUEST,"Unknown menu item")));
+            var item=menu.get(i);
+            if(item.id==null) throw new ResponseStatusException(BAD_REQUEST,"Unknown menu item");
+            lines.add(new Priced(item.id,item.name,item.price,l.quantity));
         }
         long subtotal=lines.stream().mapToLong(l->l.price*l.quantity).sum();
         long tax=(subtotal*5+50)/100,delivery=3000,total=subtotal+tax+delivery;
         var p=request.destination;
         db.sql("""
-            insert into orders(id,customer_id,restaurant_id,address,latitude,longitude,pickup_lat,pickup_lng,subtotal,tax,delivery,total,status)
-            values(?,?,?,?,?,?,?,?,?,?,?,?,'PLACED')
-            """).params(id,a.id(),request.restaurant_id,p.address(),p.latitude(),p.longitude(),restaurant.get("latitude"),restaurant.get("longitude"),subtotal,tax,delivery,total).update();
-        for(Priced l:lines) db.sql("insert into order_items values(?,?,?,?,?)").params(id,l.id,l.name,l.price,l.quantity).update();
-        db.sql("""
-            with payment as (
-                insert into payments(order_id,status) values(?,'PENDING') returning order_id
+            with placed as (
+                insert into orders(id,customer_id,restaurant_id,address,latitude,longitude,pickup_lat,pickup_lng,subtotal,tax,delivery,total,status)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,'PLACED') returning id
+            ), items as (
+                insert into order_items(order_id,item_id,name,price,quantity)
+                select p.id,i.id,i.name,i.price,i.quantity from placed p
+                cross join jsonb_to_recordset(cast(? as jsonb)) as i(id uuid,name text,price bigint,quantity int)
+            ), payment as (
+                insert into payments(order_id,status) select id,'PENDING' from placed returning order_id
             ), recorded as (
                 insert into order_history(order_id,status) select order_id,'PLACED' from payment returning order_id
             )
             insert into notifications(user_id,order_id,kind) select ?,order_id,'NEW_ORDER' from recorded
-            """).params(id,request.restaurant_id).update();
+            """).params(id,a.id(),request.restaurant_id,p.address(),p.latitude(),p.longitude(),restaurant.latitude,
+                restaurant.longitude,subtotal,tax,delivery,total,json.writeValueAsString(lines),request.restaurant_id).update();
         return new Created(id,"PLACED",total);
     }
     @Transactional
@@ -100,8 +115,12 @@ public class OrderService {
             insert into notifications(user_id,order_id,kind) select customer_id,id,status from changed
             """).param(next).param(id).param(3,change.reason,java.sql.Types.VARCHAR).update();
         if(next.equals("DELIVERED")) {
-            db.sql("update assignments set completed_at=now() where order_id=?").param(id).update();
-            db.sql("update riders set active=active-1 where id=?").param(actor.id()).update();
+            db.sql("""
+                with completed as (
+                    update assignments set completed_at=now() where order_id=? returning rider_id
+                )
+                update riders set active=active-1 from completed where riders.id=completed.rider_id
+                """).param(id).update();
         }
     }
     public Map<String,Object> details(Actor actor,UUID id) {
