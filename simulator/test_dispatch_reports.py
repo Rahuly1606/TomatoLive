@@ -36,6 +36,21 @@ class DispatchReportTests(unittest.TestCase):
         self.assertEqual([r["run"] for r in rows[-5:]], ["3", "4", "5", "6", "7"])
         self.assertTrue(all(r["passed"] == "True" and r["commit"] == "a2eb3f8" for r in rows[-5:]))
 
+    def test_local_submission_summary_matches_measured_limits(self):
+        with (DOCS / "local-dispatch.csv").open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([int(row["trial"]) for row in rows], list(range(1, 6)))
+        for row in rows:
+            with self.subTest(trial=row["trial"]):
+                self.assertEqual(int(row["riders_simulated"]), 100)
+                self.assertTrue(0 < int(row["riders_assigned"]) <= 100)
+                for field in ("orders", "accepted_120s", "delivered_120s", "load_records"):
+                    self.assertEqual(int(row[field]), 300, field)
+                self.assertTrue(0 < float(row["last_accept_s"]) <= 120)
+                self.assertTrue(0 < int(row["max_concurrent_load"]) <= int(row["capacity"]))
+                for field in ("duplicates", "overloads", "queue_failures", "backlog", "unexpected_errors"):
+                    self.assertEqual(int(row[field]), 0, field)
+
     def test_local_results_reconcile_with_database(self):
         rows = json.loads((DOCS / "phase6-dispatch.json").read_text(encoding="utf-8"))
         self.assertEqual([row["trial"] for row in rows], [1, 2, 3, 4, 5])

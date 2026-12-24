@@ -4,7 +4,7 @@
 
 Java 21 · Spring Boot 4 · PostgreSQL · Redis GEO · RabbitMQ · Server-Sent Events
 
-[Try Swagger](https://tomatolive-rahuly1606.onrender.com/docs) · [Run locally](#local-demo) · [Architecture](ARCHITECTURE.md) · [API reference](#http-reference) · [Verification](TESTING.md) · [Operations](DEPLOYMENT.md) · [Engineering review](docs/engineering-review.md)
+[Try Swagger](https://tomatolive-rahuly1606.onrender.com/docs) · [Run locally](#local-demo) · [Architecture](ARCHITECTURE.md) · [API reference](#http-reference) · [Verification](TESTING.md) · [Operations](DEPLOYMENT.md)
 
 Tomato Live takes an order from signed mock payment through restaurant preparation, rider assignment and live delivery tracking. The central challenge is keeping a rider’s last available slot from going to two customers when offers, retries and cancellations race.
 
@@ -12,14 +12,14 @@ Tomato Live takes an order from signed mock payment through restaurant preparati
 |---|---|
 | A transaction saves kitchen readiness and dispatch work together. A worker can safely receive the same job again. | [Dispatch lifecycle](ARCHITECTURE.md#order-lifecycle) and [recovery drill](TESTING.md#recovery-and-contract-checks) |
 | Redis ranks nearby riders. PostgreSQL checks capacity under a lock and records the load at acceptance. | [Assignment checks](MIGRATIONS.md#check-delivery-invariants) |
-| Tracking streams share short-lived samples only for the same customer and order. Each connection checks its own session. | [1,000-stream comparison](docs/phase4-performance.md) |
+| Tracking streams share short-lived samples only for the same customer and order. Each connection checks its own session. | [1,000-stream comparison](docs/local-benchmarks.md#tracking-and-query-performance) |
 | Support providers choose a lookup using filtered keywords. Only the application reads order facts and writes the answer. | [Support tests](src/test/java/live/tomato/support/SupportControllerTest.java) |
 
 ### Measured results
 
 | Environment | Workload | Observed outcome |
 |---|---|---|
-| [Local Docker](docs/phase6-dispatch.md) | Five trials, each with 300 orders and 100 available riders | 1,500 of 1,500 orders delivered within their trial’s 120 seconds. Between 19 and 44 riders received assignments per trial. Lifecycle p95 ranged from 0.47 to 9.51 seconds. |
+| [Local Docker](docs/local-benchmarks.md) | Five trials, each with 300 orders and 100 available riders | All 1,500 orders were delivered within their respective 120-second windows. The last acceptance in each trial arrived between 89.828 and 90.047 seconds. [Trial data](docs/local-dispatch.csv) |
 | [Free Render, December 2026](docs/render-dispatch.md) | Five consecutive trials after earlier misses, 300 orders per trial | Last assignment at 115.35–118.64 seconds on the database clock. All orders eventually delivered. [All 11 trials](docs/render-dispatch.csv) |
 
 The simulator shortens travel times. The local results measure delivery and the hosted deadline measures assignment. Neither series establishes sustained production throughput.
@@ -236,7 +236,7 @@ Save the order `id` and `total`. One evaluation lunch costs ₹120 plus ₹6 tax
 
 For an automated example, the [Python simulator](simulator/run.py) signs and sends its own order. For the Swagger order, import the [Postman collection](postman/TomatoLive.postman_collection.json), set `base_url` to the server origin without `/docs`, and set private environment variables `order_id`, `total` and `webhook_secret`. Run **Pay order**. Use the authorized evaluation secret for Render or your local `PAYMENT_WEBHOOK_SECRET` for Compose. Keep the secret out of exported collections.
 
-Serialize the event once. Sign the Unix timestamp, a literal dot and those exact body bytes using HMAC-SHA256. Supply `X-Signature: t=<seconds>,v1=<hex digest>`. The JSON shape is `{"id":"unique-event","type":"payment.succeeded","data":{"order_id":"<UUID>","amount":15600}}`. Use the total returned by creation. Failed events use `payment.failed`. Event IDs are durable and a successful payment stays successful. The Python simulator includes a working sender.
+Serialize the event once. Sign the Unix timestamp, a literal dot and those exact body bytes using HMAC-SHA256. Supply `X-Signature: t=<seconds>,v1=<hex digest>`. The JSON shape is `{"id":"unique-event","type":"payment.succeeded","data":{"order_id":"<UUID>","amount":15600}}`. Use the total returned by creation. Failed events use `payment.failed`. Event IDs are durable and a successful payment stays successful. The Python simulator includes a working sender. An identical event with a valid signature returns 200 without changing payment state again. Reusing the event ID with different data returns 409. Invalid or stale signatures return 401.
 
 Check that `payment_status` is `SUCCEEDED`. The order remains `PLACED` until restaurant acceptance.
 
@@ -452,5 +452,5 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 ## Project map
 
 - [Java modules](src/main/java/live/tomato) · [Integration tests](src/test) · [Database migrations](src/main/resources/db/migration)
-- [Architecture](ARCHITECTURE.md) · [Migration notes](MIGRATIONS.md) · [Testing](TESTING.md) · [Deployment](DEPLOYMENT.md) · [Evaluator checklist](PHASES.md)
+- [Architecture](ARCHITECTURE.md) · [Migration notes](MIGRATIONS.md) · [Testing](TESTING.md) · [Deployment](DEPLOYMENT.md) · [Evaluator checklist](#checklist-for-manual-and-automated-review)
 - [Compose](compose.yaml) runs separate local services. The [Render startup script](deploy/start.sh) bundles temporary dependencies for evaluation. For production, disable evaluation, use persistent backed-up services, manage secrets outside Git, terminate TLS and disable proxy buffering for SSE.

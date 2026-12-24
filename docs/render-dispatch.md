@@ -47,7 +47,7 @@ This tracked report and its CSV supersede local working copies. The earlier 23 D
 
 Run `python -B -m unittest discover -s simulator -p test_dispatch_reports.py` from the repository root. It reconciles all eleven CSV rows against the published counts and cutoffs and checks the final five-run sequence. The historical recording variant also kept order identifiers for SQL checks. The published aggregates cannot independently reconstruct membership or the original database events.
 
-These runs predate migration V9. Assignment timestamps used transaction start time, which can precede the write and commit. V9 records wall-clock write time. Neither timestamp measures when the client received an acceptance. Keep the two clocks separate when comparing with the [local trials](phase6-dispatch.md).
+These runs predate migration V9. Assignment timestamps used transaction start time, which can precede the write and commit. V9 records wall-clock write time. Neither timestamp measures when the client received an acceptance. Keep the two clocks separate when comparing with the [local trials](local-benchmarks.md).
 
 ## Reading the CSV
 

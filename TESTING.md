@@ -2,9 +2,7 @@
 
 For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and checks ten selected operations, two required headers and the tracking media type. Use the Maven suite for the full route inventory. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
 
-For the newest [Phase 8 validation](docs/phase8-validation.md), see the short trials, independent tracking measurements and reproduction commands. For earlier timed dispatch, see the [five local Phase 6 trials](docs/phase6-dispatch.md) and [earlier Render results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
-
-See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, order listing and SSE measurements and reproduction steps.
+See [local benchmarks](docs/local-benchmarks.md) for the five dispatch trials, database checks, tracking and query measurements. [Hosted results](docs/render-dispatch.md) use a different arrival schedule and report both client and database clocks.
 
 ## Recovery and contract checks
 

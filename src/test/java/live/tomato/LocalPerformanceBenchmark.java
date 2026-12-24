@@ -22,6 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 // Opt in with -Dtest=LocalPerformanceBenchmark. All services and identities are disposable.
 @Testcontainers
+// Close scheduling and broker listeners before Testcontainers tears down their dependencies.
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @org.springframework.test.context.ActiveProfiles("test")
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
 class LocalPerformanceBenchmark {

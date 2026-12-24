@@ -14,6 +14,23 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
     @Bean java.net.http.HttpClient supportHttpClient() {
         return java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(3)).build();
     }
+    // Verification needs the original bytes. Swagger should show the JSON a sender signs.
+    private static Schema<?> paymentEvent() {
+        var type=new StringSchema();
+        type.setEnum(List.of("payment.succeeded","payment.failed"));
+        var data=new ObjectSchema()
+            .addProperty("order_id",new StringSchema().format("uuid"))
+            .addProperty("amount",new IntegerSchema().format("int64").example(15600)
+                .description("Exact order total in paise"));
+        data.setRequired(List.of("order_id","amount"));
+        var event=new ObjectSchema()
+            .addProperty("id",new StringSchema().minLength(1).maxLength(150).example("event-demo-1"))
+            .addProperty("type",type)
+            .addProperty("data",data);
+        event.setRequired(List.of("id","type","data"));
+        return event;
+    }
+
     @Bean OpenAPI api() {
         return new OpenAPI().components(new Components().addSecuritySchemes("bearer",new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")))
             .addSecurityItem(new SecurityRequirement().addList("bearer"));
@@ -43,8 +60,14 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
                 for(var op:item.readOperations()) {
                     if(java.util.Set.of("/api/auth/register","/api/auth/login","/api/auth/refresh","/api/eval/actors").contains(path))
                         op.setSecurity(java.util.List.of());
-                    if(path.equals("/api/payments/webhook"))
+                    if(path.equals("/api/payments/webhook")) {
                         op.setSecurity(java.util.List.of(new SecurityRequirement().addList("webhookSignature")));
+                        op.getRequestBody().getContent().get("application/json").setSchema(paymentEvent());
+                        op.setDescription("Sign the Unix timestamp, a dot and the exact JSON bytes with HMAC-SHA256. "
+                            + "Send X-Signature as t=<seconds>,v1=<hex digest>. "
+                            + "An identical, valid replay returns 200 without applying the payment twice. "
+                            + "Reusing an event ID with different data returns 409.");
+                    }
                     if(path.endsWith("/track")) {
                         var frame=new Schema<>().$ref("#/components/schemas/Snapshot");
                         var retry=new ObjectSchema().addProperty("retry_seconds",new IntegerSchema().example(5));

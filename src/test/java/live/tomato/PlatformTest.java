@@ -786,6 +786,19 @@ class PlatformTest {
             assertThat(security.isArray() && security.isEmpty()).as(route).isTrue();
         }
         assertThat(paths.path("/api/payments/webhook").at("/post/security/0").has("webhookSignature")).isTrue();
+        var webhook=paths.path("/api/payments/webhook").at("/post/requestBody/content")
+            .path("application/json").path("schema");
+        assertThat(webhook.path("type").asText()).isEqualTo("object");
+        assertThat(webhook.path("required").valueStream().map(v->v.asText()).toList())
+            .containsExactlyInAnyOrder("id","type","data");
+        assertThat(webhook.at("/properties/type/enum").valueStream().map(v->v.asText()).toList())
+            .containsExactlyInAnyOrder("payment.succeeded","payment.failed");
+        var data=webhook.at("/properties/data");
+        assertThat(data.path("required").valueStream().map(v->v.asText()).toList())
+            .containsExactlyInAnyOrder("order_id","amount");
+        assertThat(data.at("/properties/order_id/format").asText()).isEqualTo("uuid");
+        assertThat(data.at("/properties/amount/type").asText()).isEqualTo("integer");
+        assertThat(data.at("/properties/amount/format").asText()).isEqualTo("int64");
         assertThat(document.at("/components/schemas/ErrorBody/properties").size()).isEqualTo(5);
         var responses=paths.path("/api/me").at("/get/responses");
         assertThat(responses.at("/503/headers").has("Retry-After")).isTrue();
