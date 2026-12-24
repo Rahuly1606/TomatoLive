@@ -6,11 +6,9 @@ on:
     branches: [main]
     paths: [.github/workflows/availability.yml]
   schedule:
-    # UTC. Cover the submission window around the clock, then preserve January's CU budget.
+    # UTC. The IST guard below limits requests to this judging window.
     - cron: '8,18,28,38,48,58 * 24-31 12 *'
-    - cron: '30,38,48,58 3 * 1 *'
-    - cron: '8,18,28,38,48,58 4-12 * 1 *'
-    - cron: '8,18,28 13 * 1 *'
+    - cron: '8,18,28,38,48,58 * * 1 *'
 
 permissions: {}
 concurrency:
@@ -33,9 +31,7 @@ jobs:
           ist = timezone(timedelta(hours=5, minutes=30))
           base = "https://tomatolive-rahuly1606.onrender.com"
           def in_window(now):
-              if date(2026, 12, 25) <= now.date() <= date(2026, 12, 31):
-                  return True
-              return date(2027, 1, 1) <= now.date() <= date(2027, 1, 31) and 9 <= now.hour < 19
+              return date(2026, 12, 25) <= now.date() <= date(2027, 1, 31)
 
           def check():
               with urlopen(base + "/actuator/health/liveness", timeout=75) as response:

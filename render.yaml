@@ -4,7 +4,7 @@ services:
     runtime: docker
     plan: free
     dockerfilePath: ./deploy/Dockerfile
-    healthCheckPath: /actuator/health/readiness
+    healthCheckPath: /actuator/health/liveness
     envVars:
       - key: EVAL_ENABLED
         value: "true"

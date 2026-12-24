@@ -23,7 +23,7 @@ The hosted image extracts the Spring Boot JAR and trains a Java 21 dynamic class
 
 ### Availability during judging
 
-The [workflow](.github/workflows/availability.yml) requests `/actuator/health/liveness` every ten minutes around the clock from 25–31 December 2026. From 1–31 January 2027 it checks at 09:00 IST, then 09:08 and every ten minutes through 18:58. Outside these windows it sends no requests. The API remains accessible on demand. Check [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for actual execution times and failures.
+Render and the [availability workflow](.github/workflows/availability.yml) both use `/actuator/health/liveness`. GitHub Actions schedules a check every ten minutes, day and night, from 25 December 2026 through 31 January 2027 IST. Jobs send no requests outside that window. Scheduled runs can be delayed or skipped, so cold starts remain possible. Check [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for actual execution times and failures.
 
 The workflow retries failed liveness checks three times and never starts a build. Use `/actuator/health/readiness` for an explicit check of PostgreSQL, RabbitMQ and Redis. This wakes a suspended database. Frequent readiness probes, including an HTTP health check configured in Render, can prevent suspension.
 
