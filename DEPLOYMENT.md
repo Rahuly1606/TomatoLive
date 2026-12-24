@@ -23,7 +23,9 @@ The hosted image extracts the Spring Boot JAR and trains a Java 21 dynamic class
 
 ### Availability during judging
 
-The [workflow](.github/workflows/availability.yml) checks Swagger and readiness during the 09:00–19:00 IST window through 31 January 2027. Scheduled checks start at 09:00, then 09:08 and every ten minutes through 18:58. See [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for timestamps and failures. Delayed checks, cold starts and free-tier limits can interrupt availability. A green check covers public endpoints only.
+The [workflow](.github/workflows/availability.yml) requests readiness every ten minutes around the clock from 25–31 December 2026. From 1–31 January 2027 it checks at 09:00 IST, then 09:08 and every ten minutes through 18:58. Outside these windows it sends no requests. The API remains accessible on demand. Check [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for actual execution times and failures.
+
+The application polls PostgreSQL while awake. A full January at 0.25 CU would consume 186 CU-hours against a monthly allowance of 100. The daytime schedule leaves room for off-hours traffic. Delayed schedules and cold starts can still interrupt availability. The workflow retries readiness up to three times and reports persistent failures. Render handles instance recovery through its configured health check. The workflow never starts a build.
 
 ### Diagnose a failed deployment
 
