@@ -92,6 +92,14 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
 else
     : "${DB_USER:?External database requires DB_USER}" "${DB_PASSWORD:?External database requires DB_PASSWORD}"
     [[ "$DATABASE_URL" == jdbc:postgresql://* ]] || { echo 'Expected JDBC PostgreSQL URL'; exit 1; }
+    if [[ "$DATABASE_URL" == jdbc:postgresql://*.neon.tech/* ]]; then
+        export TOMATO_IDLE_ENABLED="${TOMATO_IDLE_ENABLED:-true}"
+        if [[ "$TOMATO_IDLE_ENABLED" == true ]]; then
+            export SPRING_DATASOURCE_HIKARI_MINIMUMIDLE="${SPRING_DATASOURCE_HIKARI_MINIMUMIDLE:-0}"
+            export SPRING_DATASOURCE_HIKARI_IDLETIMEOUT="${SPRING_DATASOURCE_HIKARI_IDLETIMEOUT:-60000}"
+            export SPRING_DATASOURCE_HIKARI_KEEPALIVETIME="${SPRING_DATASOURCE_HIKARI_KEEPALIVETIME:-0}"
+        fi
+    fi
     if [[ "$DATABASE_URL" == jdbc:postgresql://*.neon.tech/* && "$DATABASE_URL" == *sslmode=verify-full* && "$DATABASE_URL" != *sslrootcert=* && "$DATABASE_URL" != *sslfactory=* ]]; then
         export DATABASE_URL="${DATABASE_URL}&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
     fi

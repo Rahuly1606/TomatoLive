@@ -23,9 +23,19 @@ The hosted image extracts the Spring Boot JAR and trains a Java 21 dynamic class
 
 ### Availability during judging
 
-The [workflow](.github/workflows/availability.yml) requests readiness every ten minutes around the clock from 25–31 December 2026. From 1–31 January 2027 it checks at 09:00 IST, then 09:08 and every ten minutes through 18:58. Outside these windows it sends no requests. The API remains accessible on demand. Check [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for actual execution times and failures.
+The [workflow](.github/workflows/availability.yml) requests `/actuator/health/liveness` every ten minutes around the clock from 25–31 December 2026. From 1–31 January 2027 it checks at 09:00 IST, then 09:08 and every ten minutes through 18:58. Outside these windows it sends no requests. The API remains accessible on demand. Check [run history](https://github.com/Rahuly1606/TomatoLive/actions/workflows/availability.yml) for actual execution times and failures.
 
-The application polls PostgreSQL while awake. A full January at 0.25 CU would consume 186 CU-hours against a monthly allowance of 100. The daytime schedule leaves room for off-hours traffic. Delayed schedules and cold starts can still interrupt availability. The workflow retries readiness up to three times and reports persistent failures. Render handles instance recovery through its configured health check. The workflow never starts a build.
+The workflow retries failed liveness checks three times and never starts a build. Use `/actuator/health/readiness` for an explicit check of PostgreSQL, RabbitMQ and Redis. This wakes a suspended database. Frequent readiness probes, including an HTTP health check configured in Render, can prevent suspension.
+
+### Idle dispatch on a single Neon-backed instance
+
+The bundled launcher enables `TOMATO_IDLE_ENABLED=true` for Neon JDBC hosts. Local Compose and other PostgreSQL hosts keep continuous polling by default. Set `TOMATO_IDLE_ENABLED=false` for multiple instances or to restore continuous polling. Each instance keeps its own wake signal.
+
+- Workers start active. Every 30 seconds while active, the scheduler checks for outbox rows, pending offers and unresolved READY orders. A failed check leaves workers running.
+- Once the backlog clears, scheduled SQL stops and idle pool connections retire after about a minute. RabbitMQ listeners and broker monitoring continue. Database gauges retain their last sample. Check `tomato.dispatch.database.sample.timestamp` for freshness.
+- Committing READY or an admin retry wakes the scheduler. An hourly reconciliation catches out-of-band database changes alongside session cleanup. The first SQL request after suspension can take longer.
+- Verify suspension in the Neon console after at least five quiet minutes. Avoid readiness requests during this check. Monitor compute, storage and outbound traffic. At 0.25 CU, 100 CU-hours cover 400 active hours per month. A continuously active January would need 186 CU-hours. Hourly maintenance alone can use roughly 17 CU-hours over 31 days if each wake lasts 5.5 minutes. Traffic, external probes and restarts add usage.
+- Run `mvn "-Dtest=IdleDispatchTest,DispatchActivityTest" test` with Docker running to verify pool shutdown, wake-up, retry and expiry behavior.
 
 ### Diagnose a failed deployment
 

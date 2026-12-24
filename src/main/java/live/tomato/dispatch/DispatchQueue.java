@@ -9,7 +9,6 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 
 @Configuration
@@ -52,7 +51,6 @@ public class DispatchQueue {
         };
     }
 
-    @Scheduled(scheduler="relayScheduler",fixedDelayString="${OUTBOX_INTERVAL_MS:250}")
     public void relay() throws Exception {
         // One atomic statement commits the claim before broker I/O. A crash leaves
         // a recoverable deadline, and a fast consumer can supersede the claim.

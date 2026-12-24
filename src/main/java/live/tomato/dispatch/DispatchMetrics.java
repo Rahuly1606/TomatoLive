@@ -58,7 +58,6 @@ public class DispatchMetrics {
         }
     }
 
-    @Scheduled(fixedDelay=30000,initialDelay=20000)
     public void sampleDatabase() {
         try {
             var row=db.sql("""

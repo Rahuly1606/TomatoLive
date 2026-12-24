@@ -7,7 +7,6 @@ import live.tomato.rider.Locations;
 import static live.tomato.tracking.TrackingService.distance;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
@@ -83,7 +82,6 @@ public class DispatchService {
 
     // Independent of Redis, broker delivery and relay leases. Recheck after locking
     // because retry, acceptance and closure can have committed since the scan began.
-    @Scheduled(scheduler="sweepScheduler",fixedDelay=5000)
     @Transactional
     public void expireDispatchWindows() {
         var candidates=db.sql("""
@@ -256,7 +254,7 @@ public class DispatchService {
     }
     // Recover stranded orders after a restart or a lost broker delivery. Leave terminal
     // failures for operator review and allow recently published messages time to arrive.
-    @Scheduled(scheduler="sweepScheduler",fixedDelay=30000) @Transactional
+    @Transactional
     public void recoverStrandedOrders() {
         db.sql("""
             insert into outbox(order_id)
@@ -271,7 +269,7 @@ public class DispatchService {
             on conflict(order_id) do nothing
             """).update();
     }
-    @Scheduled(scheduler="sweepScheduler",fixedDelay=750) @Transactional
+    @Transactional
     public void expire() {
         var expired=db.sql("""
             with due as materialized (

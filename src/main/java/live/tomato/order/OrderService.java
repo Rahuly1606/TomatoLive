@@ -3,6 +3,7 @@ import java.util.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import live.tomato.common.Actor;
+import live.tomato.dispatch.DispatchActivity;
 import live.tomato.common.Place;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -15,7 +16,11 @@ import tools.jackson.databind.ObjectMapper;
 public class OrderService {
     final JdbcClient db;
     final ObjectMapper json;
-    OrderService(JdbcClient db,ObjectMapper json) { this.db=db; this.json=json; }
+    private final DispatchActivity activity;
+    OrderService(JdbcClient db,ObjectMapper json,DispatchActivity activity) {
+        this.activity=activity;
+        this.db=db; this.json=json;
+    }
     public record Line(@NotNull UUID item_id,@Min(1) @Max(100) int quantity) {}
     public record Create(@NotNull UUID restaurant_id,@NotNull @Valid Place destination,@NotEmpty @Size(max=100) List<@NotNull @Valid Line> items) {}
     public record Created(UUID id,String status,long total) {}
@@ -121,6 +126,7 @@ public class OrderService {
             )
             insert into notifications(user_id,order_id,kind) select customer_id,id,status from changed
             """).param(next).param(id).param(3,change.reason,java.sql.Types.VARCHAR).update();
+        if("READY".equals(next)) activity.wakeAfterCommit();
     }
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> details(Actor actor,UUID id) {

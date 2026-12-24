@@ -4,6 +4,7 @@ import java.util.UUID;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import live.tomato.common.Actor;
+import live.tomato.dispatch.DispatchActivity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -16,7 +17,11 @@ import static org.springframework.http.HttpStatus.*;
 class DispatchRecoveryController {
     private final JdbcClient db;
 
-    DispatchRecoveryController(JdbcClient db) { this.db=db; }
+    private final DispatchActivity activity;
+    DispatchRecoveryController(JdbcClient db,DispatchActivity activity) {
+        this.activity=activity;
+        this.db=db;
+    }
 
     record Closure(@NotBlank String expected_status,@NotNull UUID responsible_id,
                    @NotBlank @Size(max=500) String reason) {}
@@ -85,5 +90,6 @@ class DispatchRecoveryController {
         if(claimed!=1) throw new ResponseStatusException(CONFLICT,"Failure resolved or dispatch already active");
         db.sql("insert into dispatch_attempts(order_id,reason) values(?,'ADMIN_RETRY')").param(order).update();
         db.sql("insert into outbox(order_id) values(?)").param(order).update();
+        activity.wakeAfterCommit();
     }
 }
