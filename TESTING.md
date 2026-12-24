@@ -42,7 +42,7 @@ import sys
 import uuid
 from urllib.request import Request, urlopen
 
-base = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080").rstrip("/")
+base = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080").rstrip("/")
 
 def call(path, body=None, token=None, key=None):
     headers = {"Accept": "application/json"}

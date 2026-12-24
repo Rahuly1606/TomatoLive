@@ -85,7 +85,7 @@ The four-order script covers one business flow. Use the checks below to test eac
 | Bonus · Batching and surge | [Pair two orders, then exhaust capacity](#verify-batching-and-surge). | One route with two ordered stops. Confirm `surge=true` in the authorized attempt history. |
 | Bonus · Rate limiting | Run the optional quota check above or use the [manual steps](#verify-batching-and-surge). | Fifth actor request in a fresh minute returns 429 and a positive `Retry-After`. |
 
-Use one server throughout a scenario. A local token or order ID belongs to the local database. For automated clients, use the origin `https://tomatolive-rahuly1606.onrender.com` or `http://localhost:8080` and append the path directly. Send JSON with `Content-Type: application/json` and protected requests with `Authorization: Bearer <token>`.
+Use one server throughout a scenario. A local token or order ID belongs to the local database. For automated clients, use the origin `https://tomatolive-rahuly1606.onrender.com` or `http://127.0.0.1:8080` and append the path directly. Send JSON with `Content-Type: application/json` and protected requests with `Authorization: Bearer <token>`.
 
 ## Test logins
 
@@ -179,13 +179,13 @@ Expect a `snapshot`, `rider_location`, `eta_updated` and `delivery_completed`. T
 **Manual stream (existing order).** In a POSIX shell set `CUSTOMER_TOKEN` and `ORDER_ID` from the walkthrough. Replace the local origin with the Render origin for a live order.
 
 ```sh
-curl -N -H "Authorization: Bearer $CUSTOMER_TOKEN" "http://localhost:8080/api/orders/$ORDER_ID/track"
+curl -N -H "Authorization: Bearer $CUSTOMER_TOKEN" "http://127.0.0.1:8080/api/orders/$ORDER_ID/track"
 ```
 
 In PowerShell, set the same two environment variables privately and use `curl.exe` for an unbuffered stream. Substitute the hosted origin for a Render order.
 
 ```powershell
-curl.exe -N -H "Authorization: Bearer $env:CUSTOMER_TOKEN" "http://localhost:8080/api/orders/$env:ORDER_ID/track"
+curl.exe -N -H "Authorization: Bearer $env:CUSTOMER_TOKEN" "http://127.0.0.1:8080/api/orders/$env:ORDER_ID/track"
 ```
 
 An admitted stream starts with an authorized snapshot. At 2,000 concurrent streams per instance, customers receive a `retry_later` event and should wait five seconds before reconnecting. The server samples current state every two seconds and sends changes and heartbeats. A payment, availability or delay change without a more specific event produces another `snapshot`. Each change event carries the current state. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
@@ -260,7 +260,7 @@ The first command checks the public contract without writing data. The second cr
 
 ### Docker-only commands
 
-From a fresh checkout, use this sequence **instead of** the Python setup above. Docker runs the Python interpreter in temporary containers. The setup container writes the generated `.env` to the checkout. The test container mounts it read-only and shares the backend's network so that `localhost:8080` reaches the API.
+From a fresh checkout, use this sequence **instead of** the Python setup above. Docker runs the Python interpreter in temporary containers. The setup container writes the generated `.env` to the checkout. The test container mounts it read-only and shares the backend's network so that `127.0.0.1:8080` reaches the API.
 
 ```sh
 docker run --rm --mount "type=bind,source=$PWD,target=/work" --workdir /work python:3.12-alpine python simulator/setup_demo.py

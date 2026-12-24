@@ -51,7 +51,8 @@ def main():
     mode.add_argument("--check-only", action="store_true", help="Read readiness, Swagger and OpenAPI only")
     mode.add_argument("--rate-limit", action="store_true", help="Consume the actor creation quota")
     args = parser.parse_args()
-    base = "https://tomatolive-rahuly1606.onrender.com" if args.live else "http://localhost:8080"
+    # Compose publishes IPv4 only. Avoid waiting on ::1 for every request on Windows.
+    base = "https://tomatolive-rahuly1606.onrender.com" if args.live else "http://127.0.0.1:8080"
     print("API target", base, flush=True)
     if args.check_only:
         check_public_api(base)
