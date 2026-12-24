@@ -1,6 +1,6 @@
 # Database migrations and verification
 
-Flyway runs versioned SQL before Hibernate validates the account mapping. Apply future changes as new forward migrations. Snapshot the PostgreSQL volume and test restore before a production upgrade.
+Flyway applies versioned SQL during application startup. Apply future changes as new forward migrations. Snapshot the PostgreSQL volume and test restore before a production upgrade.
 
 | Version | Changes |
 |---|---|
@@ -19,7 +19,7 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 
 A deferred order foreign key allows the idempotency key to be claimed before the order is inserted. Both commit together. Concurrent duplicates wait on the primary key. A partial unique index enforces a single pending offer per order. A permanent order/rider pair prevents repeat offers. The assignment primary key prevents a second assignment for the same order. Rider capacity is checked on a conditional update and by a database constraint. Status transitions lock the order row before changing assignment or capacity state.
 
-The accounts table is managed with JPA. Fulfilment operations use parameterized Spring JDBC against the same transaction manager for PostgreSQL row locks, conflict handling and conditional updates. GPS updates and short-lived location state live in Redis. Location history is omitted.
+Account and fulfilment operations use parameterized Spring JDBC with one transaction manager for PostgreSQL row locks, conflict handling and conditional updates. GPS updates and short-lived location state live in Redis. Location history is omitted.
 
 ## Inspect the local schema
 

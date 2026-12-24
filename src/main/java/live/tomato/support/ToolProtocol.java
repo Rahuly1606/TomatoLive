@@ -8,7 +8,7 @@ enum ToolProtocol {
     OPENAI("https://api.openai.com/v1/responses") {
         @Override Map<String,Object> payload(String model,String question) {
             var schema=Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false);
-            var tools=NAMES.stream().map(name->Map.of("type","function","name",name,
+            var tools=allowed(question).stream().map(name->Map.of("type","function","name",name,
                 "description",description(name),"parameters",schema,"strict",true)).toList();
             return Map.of("model",model,"store",false,"input",question,"tools",tools,
                 "tool_choice","required","parallel_tool_calls",false);
@@ -24,7 +24,7 @@ enum ToolProtocol {
     },
     GROQ("https://api.groq.com/openai/v1/chat/completions") {
         @Override Map<String,Object> payload(String model,String question) {
-            var functions=NAMES.stream().map(name->Map.of("type","function","function",
+            var functions=allowed(question).stream().map(name->Map.of("type","function","function",
                 Map.of("name",name,"description",description(name),
                     "parameters",Map.of("type","object","properties",Map.of())))).toList();
             return Map.of("model",model,"messages",List.of(
@@ -42,6 +42,21 @@ enum ToolProtocol {
 
     final String endpoint;
     private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
+
+    // The model receives sanitized keywords. A general order question must
+    // never turn into a request for a rider's coordinates.
+    static List<String> allowed(String keywords) {
+        var words=java.util.Arrays.asList(keywords.split(" "));
+        if(words.contains("payment") || words.contains("paid")) return List.of("payment");
+        if(words.contains("late") || words.contains("delayed") || words.contains("delay")) return List.of("delay");
+        if(words.contains("rider") || words.contains("driver")) {
+            if(words.contains("where") || words.contains("location")) return List.of("rider_location");
+            return NAMES;
+        }
+        if(words.contains("order") && (words.contains("where") || words.contains("status")))
+            return List.of("order_status");
+        return NAMES;
+    }
 
     ToolProtocol(String endpoint) { this.endpoint=endpoint; }
     abstract Map<String,Object> payload(String model,String question);

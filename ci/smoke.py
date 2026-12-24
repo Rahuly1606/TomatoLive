@@ -69,6 +69,10 @@ def smoke(kind, image=None, revision=None):
             settings.update(DATABASE_URL="jdbc:postgresql://db:5432/tomato", DB_PASSWORD=password,
                             REDIS_URL="redis://cache:6379", RABBITMQ_URL="amqp://tomato:" + broker_password + "@broker:5672")
         port = "8080" if kind == "api" else "10000"
+        if kind == "bundled":
+            # Capture the JVM's own mapping result without logging request data.
+            settings["JAVA_TOOL_OPTIONS"] = "-Xlog:cds=info:file=/tmp/verification-cds.log"
+        started = time.monotonic()
         backend = start("backend", image_id, settings, "-p", "127.0.0.1::" + port)
         if docker("inspect", "--format", "{{.Image}}", backend) != image_id:
             raise RuntimeError("Unexpected running image")
@@ -89,6 +93,12 @@ def smoke(kind, image=None, revision=None):
                 return json.load(response)["status"] == "UP"
 
         wait_for(ready, kind)
+        print(f"Container to readiness {kind} {time.monotonic() - started:.2f}s", flush=True)
+        if kind == "bundled":
+            cds = docker("exec", backend, "cat", "/tmp/verification-cds.log")
+            if "/app/app.jsa" not in cds or "Mapped dynamic region" not in cds:
+                raise RuntimeError("Bundled JVM did not map the trained application archive")
+            print("PASS mapped application class archive", flush=True)
         with http.open(base + "/v3/api-docs", timeout=30) as response:
             paths = json.load(response)["paths"]
         if sum(len(item) for item in paths.values()) != 39:

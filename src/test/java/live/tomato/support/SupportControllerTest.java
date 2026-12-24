@@ -36,6 +36,32 @@ class SupportControllerTest {
         when(response.body()).thenReturn(body);
         when(client.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any())).thenReturn(response);
     }
+    @Test void requiredQuestionsConstrainBothProvidersAndRejectMisdirectedCalls() throws Exception {
+        var expected=java.util.Map.of("Where is my order?","order_status","Why is it late?","delay",
+            "Why is my order delayed?","delay","Where is my rider?","rider_location","What is my payment status?","payment");
+        for(var protocol:ToolProtocol.values()) {
+            expected.forEach((question,tool)->{
+                var payload=protocol.payload("test",ToolSelector.intent(question));
+                var tools=new ObjectMapper().valueToTree(payload).path("tools");
+                assertThat(tools.size()).isOne();
+                assertThat(tools.at(protocol==ToolProtocol.GROQ?"/0/function/name":"/0/name").asText()).isEqualTo(tool);
+            });
+        }
+        when(tracking.snapshot(any(),any())).thenReturn(new TrackingService.Snapshot(
+            order,"DELIVERED",UUID.randomUUID(),null,null,0,"SUCCEEDED","Order closed"));
+        provider(200,"""
+            {"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"rider_location"}}]}}]}
+            """);
+        var answer=controller("","test").ask(jwt,new SupportController.Question(order,"Where is my order?"));
+        assertThat(answer.tool()).isEqualTo("order_status");
+        assertThat(answer.fallback()).isTrue();
+        assertThat(answer.answer()).contains("DELIVERED").doesNotContain("coordinates");
+        snapshot(8);
+        var delay=controller("","").ask(jwt,new SupportController.Question(order,"Why is it late?"));
+        assertThat(delay.tool()).isEqualTo("delay");
+        assertThat(delay.answer()).contains("Awaiting assignment");
+    }
+
     @Test void closedDeliveriesDoNotReportLiveAvailability() {
         when(budget.reserve(customer)).thenReturn(false);
         when(tracking.snapshot(any(),any())).thenReturn(new TrackingService.Snapshot(

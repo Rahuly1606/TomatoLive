@@ -42,6 +42,8 @@ class SupportController {
         return new Answer(answer,tool,fallback,fallback?"local":selector.provider(),selected.reason());
     }
     private static String localLookup(String question) {
+        var allowed=ToolProtocol.allowed(ToolSelector.intent(question));
+        if(allowed.size()==1) return allowed.getFirst();
         String q=question.toLowerCase(Locale.ROOT);
         if(q.contains("payment") || q.contains("paid")) return "payment";
         if(q.contains("rider") || q.contains("driver")) {

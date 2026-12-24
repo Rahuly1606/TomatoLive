@@ -14,6 +14,8 @@ curl -IL https://tomatolive-rahuly1606.onrender.com/
 curl -i https://tomatolive-rahuly1606.onrender.com/api/me
 ```
 
+The hosted image extracts the Spring Boot JAR and trains a Java 21 dynamic class archive in a disposable build stage with external networking disabled. Only the archive passes to the serving stage. The JVM uses the same class path at runtime and can fall back to ordinary class loading. The bundled smoke test checks that the archive actually maps and reports elapsed time to readiness. The free service can still sleep. Always check readiness before a timed evaluation.
+
 1. Expect HTTP 200 and `{"status":"UP"}` after startup. If the instance is waking up, wait and retry.
 2. Follow the redirect through `/docs` to the Swagger page. Check that [OpenAPI](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) contains `/api/orders`.
 3. Expect HTTP 401 on the anonymous profile request. Public documentation and authenticated business routes have different access rules.

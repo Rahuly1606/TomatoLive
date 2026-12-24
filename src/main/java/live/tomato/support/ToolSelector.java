@@ -102,7 +102,9 @@ final class ToolSelector {
                 });
             }
             String name=protocol.tool(json.readTree(response.body()));
-            return name==null?Selection.local("no_valid_tool"):new Selection(name,null);
+            if(name==null || !ToolProtocol.allowed(question).contains(name))
+                return Selection.local("no_valid_tool");
+            return new Selection(name,null);
         } catch(InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Selection.local("no_valid_tool");

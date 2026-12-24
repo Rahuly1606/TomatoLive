@@ -19,11 +19,11 @@ class AdminBootstrap {
             String normalized=email.toLowerCase(Locale.ROOT);
             var existing=accounts.findByEmail(normalized);
             if(existing.isPresent()) {
-                if(existing.get().role!=Account.Role.ADMIN) throw new IllegalStateException("Bootstrap email already registered");
-                if(!existing.get().enabled) throw new IllegalStateException("Bootstrap administrator is disabled");
+                if(existing.get().role()!=Account.Role.ADMIN) throw new IllegalStateException("Bootstrap email already registered");
+                if(!existing.get().enabled()) throw new IllegalStateException("Bootstrap administrator is disabled");
                 return;
             }
-            accounts.saveAndFlush(new Account(normalized,"Administrator",passwords.encode(password),Account.Role.ADMIN));
+            accounts.insert(new Account(normalized,"Administrator",passwords.encode(password),Account.Role.ADMIN));
         };
     }
 }

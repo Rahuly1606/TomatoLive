@@ -92,7 +92,14 @@ for port in "${ports[@]}"; do
     done
     nc -z "$private_ip" "$port" || exit 1
 done
-/opt/java/openjdk/bin/java -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 \
-    -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError -jar /app/app.jar &
+# Use the same extracted class path and VM layout for training and serving.
+java_options=(-XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1
+    -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError)
+jar=/app/tomato-live-1.0.0.jar
+if [[ "${1:-}" == --train ]]; then
+    exec /opt/java/openjdk/bin/java "${java_options[@]}" -Dspring.context.exit=onRefresh \
+        -XX:ArchiveClassesAtExit=/tmp/tomato/app.jsa -jar "$jar"
+fi
+/opt/java/openjdk/bin/java "${java_options[@]}" -Xshare:auto -XX:SharedArchiveFile=/app/app.jsa -jar "$jar" &
 wait -n
 exit 1

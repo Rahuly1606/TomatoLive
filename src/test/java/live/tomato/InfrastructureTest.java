@@ -123,8 +123,15 @@ class InfrastructureTest {
     }
 
     @Test void redisTimeoutReturnsRetryableResponseAndRecovers() throws Exception {
-        assertThat(redis.execInContainer("redis-cli","CLIENT","PAUSE","4500","ALL").getExitCode()).isZero();
-        assertRetry(http.getForEntity("/api/me",tools.jackson.databind.JsonNode.class),HttpStatus.SERVICE_UNAVAILABLE,"3","/api/me");
+        // Warm the servlet and connection before timing the injected outage.
+        assertThat(http.getForEntity("/api/me",String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        try {
+            assertThat(redis.execInContainer("redis-cli","CLIENT","PAUSE","30000","ALL").getStdout().strip()).isEqualTo("OK");
+            assertRetry(http.getForEntity("/api/me",tools.jackson.databind.JsonNode.class),
+                HttpStatus.SERVICE_UNAVAILABLE,"3","/api/me");
+        } finally {
+            assertThat(redis.execInContainer("redis-cli","CLIENT","UNPAUSE").getStdout().strip()).isEqualTo("OK");
+        }
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15))
             .until(()->http.getForEntity("/api/me",String.class).getStatusCode()==HttpStatus.UNAUTHORIZED);
     }
