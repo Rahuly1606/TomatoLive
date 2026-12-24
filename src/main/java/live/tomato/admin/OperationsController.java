@@ -56,20 +56,20 @@ class OperationsController {
     }
     @GetMapping("/admin/{resource}") List<Map<String,Object>> operations(@PathVariable String resource,@RequestParam(defaultValue="0") int page) {
         String sql=switch(resource) {
-            case "users" -> "select id,name,role,enabled from accounts order by created_at desc";
-            case "customers" -> "select id,name,enabled from accounts where role='CUSTOMER' order by created_at desc";
+            case "users" -> "select id,name,role,enabled from accounts order by created_at desc,id";
+            case "customers" -> "select id,name,enabled from accounts where role='CUSTOMER' order by created_at desc,id";
             case "restaurants" -> "select * from restaurants order by id";
             case "riders" -> "select * from riders order by id";
-            case "orders" -> "select id,customer_id,restaurant_id,status,total from orders order by created_at desc";
-            case "offers" -> "select * from offers order by created_at desc";
-            case "pending-offers" -> "select * from offers where status='PENDING' and expires_at>now() order by expires_at";
-            case "expired-offers" -> "select * from offers where status='EXPIRED' order by expires_at desc";
-            case "active-deliveries" -> "select * from assignments where completed_at is null order by assigned_at desc";
-            case "completed-deliveries" -> "select * from assignments where completed_at is not null order by completed_at desc";
+            case "orders" -> "select id,customer_id,restaurant_id,status,total from orders order by created_at desc,id";
+            case "offers" -> "select * from offers order by created_at desc,id";
+            case "pending-offers" -> "select * from offers where status='PENDING' and expires_at>now() order by expires_at,id";
+            case "expired-offers" -> "select * from offers where status='EXPIRED' order by expires_at desc,id";
+            case "active-deliveries" -> "select * from assignments where completed_at is null order by assigned_at desc,order_id";
+            case "completed-deliveries" -> "select * from assignments where completed_at is not null order by completed_at desc,order_id";
             case "payments" -> "select * from payments order by order_id";
             case "attempts" -> "select * from dispatch_attempts order by id desc";
             case "failed-jobs" -> "select * from failed_dispatch_jobs order by id desc";
-            case "deliveries" -> "select * from assignments order by assigned_at desc";
+            case "deliveries" -> "select * from assignments order by assigned_at desc,order_id";
             case "audit" -> "select * from admin_audit order by id desc";
             default -> throw new ResponseStatusException(NOT_FOUND,"Unknown operational resource");
         };

@@ -81,7 +81,8 @@ public class TrackingService {
         CLOSED("Order closed"), NO_ELIGIBLE_RIDER("No nearby eligible rider"), OFFER_EXPIRED("Rider offer expired"),
         DISPATCH_FAILURE("Dispatch requires operator review"),
         OFFER_PENDING("Waiting for rider response"), UNASSIGNED("Awaiting assignment"),
-        LOCATION_UNAVAILABLE("Rider location unavailable"), MULTIPLE_ORDERS("Rider carrying multiple orders"),
+        LOCATION_UNAVAILABLE("Rider location unavailable"), MULTIPLE_ORDERS("Rider has multiple active deliveries"),
+        AWAITING_PICKUP("Rider assigned, awaiting pickup"),
         IN_TRANSIT("Delivery in progress");
 
         final String description;
@@ -98,7 +99,8 @@ public class TrackingService {
                 case "OFFERED" -> Delay.OFFER_PENDING;
                 case "QUEUE_FAILURE","DISPATCH_TIMEOUT" -> Delay.DISPATCH_FAILURE;
                 default -> Delay.UNASSIGNED;
-            } : !fresh?Delay.LOCATION_UNAVAILABLE:(int)row.get("active")>1?Delay.MULTIPLE_ORDERS:Delay.IN_TRANSIT;
+            } : !fresh?Delay.LOCATION_UNAVAILABLE:"READY".equals(status)?Delay.AWAITING_PICKUP:
+                (int)row.get("active")>1?Delay.MULTIPLE_ORDERS:Delay.IN_TRANSIT;
         };
     }
     public static double distance(double a,double b,double c,double d) {

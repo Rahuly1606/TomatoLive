@@ -39,6 +39,7 @@ class PlatformTest {
         p.add("OPENAI_API_KEY",()->"");
         p.add("GROQ_API_KEY",()->"");
         p.add("tomato.eval-enabled",()->"true");
+        p.add("tomato.bootstrap-admin",()->"false");
     }
     @Autowired TestRestTemplate http;
     @Autowired live.tomato.auth.AuthService auth;
@@ -83,7 +84,9 @@ class PlatformTest {
         assertThat(http.getForEntity("/v3/api-docs",String.class).getBody()).contains("/api/orders/{id}/track","/api/payments/webhook");
     }
 
-    @Test void brokerOutagePreservesDispatchUntilRecovery() throws Exception {
+    @Test void brokerOutagePreservesDispatchUntilRecovery(
+            @Autowired io.micrometer.core.instrument.MeterRegistry meters,
+            @Autowired live.tomato.dispatch.DispatchMetrics metrics) throws Exception {
         UUID shop=fixtureAccount("RESTAURANT");
         db.sql("insert into restaurants values(?,'Shop',25,40,true)").param(shop).update();
         UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
@@ -91,6 +94,12 @@ class PlatformTest {
         try {
             assertThat(rabbit.execInContainer("rabbitmqctl","stop_app").getExitCode()).isZero();
             db.sql("insert into outbox(order_id) values(?)").param(order).update();
+            metrics.sampleBroker();
+            assertThat(meters.get("tomato.dispatch.broker.sample.up").gauge().value()).isZero();
+            assertThat(meters.get("tomato.dispatch.queue.depth").gauge().value()).isEqualTo(-1);
+            metrics.sampleDatabase();
+            assertThat(meters.get("tomato.outbox.depth").gauge().value()).isGreaterThanOrEqualTo(1);
+            assertThat(meters.get("tomato.dispatch.database.sample.up").gauge().value()).isEqualTo(1);
             org.awaitility.Awaitility.await().during(java.time.Duration.ofSeconds(1)).atMost(java.time.Duration.ofSeconds(5))
                 .until(()->db.sql("select count(*) from outbox where order_id=?").param(order).query(Long.class).single()==1);
         } finally {
@@ -100,6 +109,37 @@ class PlatformTest {
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(45)).until(()->!dispatch.pending(rider).isEmpty());
         dispatch.search(order);
         assertThat(dispatch.pending(rider)).hasSize(1);
+    }
+
+    @Test void exhaustedDeliveriesReachDurableParkingWithGeneration(
+            @Autowired org.springframework.amqp.rabbit.core.RabbitTemplate broker,
+            @Autowired io.micrometer.core.instrument.MeterRegistry meters) {
+        String invalid="invalid-"+UUID.randomUUID();
+        broker.convertAndSend("","dispatch",invalid,message->{
+            message.getMessageProperties().setHeader("dispatch-generation",42L);
+            return message;
+        });
+        var incident=broker.receive("dispatch.parked",45000);
+        assertThat(incident).isNotNull();
+        assertThat(new String(incident.getBody(),java.nio.charset.StandardCharsets.UTF_8)).isEqualTo(invalid);
+        assertThat(incident.getMessageProperties().getHeaders()).containsEntry("dispatch-generation",42L);
+        assertThat(meters.get("tomato.dispatch.rejections").counter().count()).isPositive();
+        assertThat(meters.get("tomato.dispatch.archive.errors").counter().count()).isPositive();
+    }
+
+    @Test void rollbackSuppressesCommittedOutcome(@Autowired org.springframework.transaction.PlatformTransactionManager manager) {
+        var transaction=new org.springframework.transaction.support.TransactionTemplate(manager);
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        transaction.executeWithoutResult(status->{
+            live.tomato.common.Committed.run(calls::incrementAndGet);
+            status.setRollbackOnly();
+        });
+        assertThat(calls.get()).isZero();
+        transaction.executeWithoutResult(status->{
+            live.tomato.common.Committed.run(calls::incrementAndGet);
+            assertThat(calls.get()).isZero();
+        });
+        assertThat(calls.get()).isOne();
     }
 
     @Test void operationsDelayIsAdminOnlyAndMatchesTracking(
@@ -127,6 +167,46 @@ class PlatformTest {
             tracking.snapshot(new live.tomato.common.Actor(UUID.randomUUID(),"CUSTOMER"),order)).hasMessageContaining("404");
     }
 
+    @Test void apiFailuresHaveServerGeneratedRequestIdsAndPreserveProtocolHeaders() {
+        var denied=http.getForEntity("/api/me",tools.jackson.databind.JsonNode.class);
+        assertThat(denied.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(denied.getHeaders().getFirst("WWW-Authenticate")).isEqualTo("Bearer");
+        var id=UUID.fromString(denied.getHeaders().getFirst("X-Request-ID"));
+        var headers=adminHeaders();
+        headers.set("X-Request-ID",id.toString());
+        var wrong=http.exchange("/api/me",HttpMethod.POST,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class);
+        assertThat(wrong.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(wrong.getHeaders().getAllow()).contains(HttpMethod.GET);
+        assertThat(UUID.fromString(wrong.getHeaders().getFirst("X-Request-ID"))).isNotEqualTo(id);
+        assertThat(wrong.getBody().path("error").asText()).isEqualTo("METHOD_NOT_ALLOWED");
+        assertThat(wrong.getBody().path("message").asText()).isNotBlank();
+        headers.setContentType(MediaType.TEXT_PLAIN);
+        var unsupported=http.postForEntity("/api/auth/login",new HttpEntity<>("invalid",headers),tools.jackson.databind.JsonNode.class);
+        assertThat(unsupported.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(unsupported.getBody().path("error").asText()).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
+    }
+
+    @Test void adminPagesBreakTimestampTiesById() {
+        var headers=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT"),customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Test',74,40,true)").param(shop).update();
+        db.sql("""
+            insert into orders(id,restaurant_id,customer_id,address,latitude,longitude,pickup_lat,pickup_lng,
+                subtotal,tax,delivery,total,status,created_at)
+            select gen_random_uuid(),?,?,'Test',74,40,74,40,100,5,0,105,'DELIVERED',now()+interval '1 minute'
+            from generate_series(1,101)
+            """).params(shop,customer).update();
+        var expected=db.sql("select id from orders where restaurant_id=? order by id").param(shop).query(UUID.class).list();
+        var actual=new ArrayList<UUID>();
+        for(int page=0;page<2;page++) {
+            var result=http.exchange("/api/admin/orders?page="+page,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class);
+            assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+            for(var order:result.getBody()) if(shop.toString().equals(order.path("restaurant_id").asText()))
+                actual.add(UUID.fromString(order.path("id").asText()));
+        }
+        assertThat(actual).containsExactlyElementsOf(expected);
+    }
+
     @Test void rateLimitUsesApiErrorShape(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
         String key="limit:auth:127.0.0.1";
         cache.opsForValue().set(key,"60",java.time.Duration.ofSeconds(60));
@@ -140,6 +220,7 @@ class PlatformTest {
     private void assertRetry(ResponseEntity<tools.jackson.databind.JsonNode> response,HttpStatus status,String seconds,String path) {
         assertThat(response.getStatusCode()).isEqualTo(status);
         assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo(seconds);
+        assertThat(response.getHeaders().getFirst("X-Request-ID")).isNotBlank();
         var body=response.getBody();
         assertThat(body.path("timestamp").asText()).isNotBlank();
         assertThat(body.path("status").asInt()).isEqualTo(status.value());
@@ -703,7 +784,20 @@ class PlatformTest {
     }
 
     @Test void openApiRetainsExistingOperationsAndRequiredHeaders() {
-        var paths=http.getForObject("/v3/api-docs",tools.jackson.databind.JsonNode.class).path("paths");
+        var document=http.getForObject("/v3/api-docs",tools.jackson.databind.JsonNode.class);
+        var paths=document.path("paths");
+        assertThat(document.at("/security/0").has("bearer")).isTrue();
+        assertThat(document.at("/components/securitySchemes/webhookSignature/name").asText()).isEqualTo("X-Signature");
+        for(String route:List.of("auth/register","auth/login","auth/refresh","eval/actors")) {
+            var security=paths.path("/api/"+route).at("/post/security");
+            assertThat(security.isArray() && security.isEmpty()).as(route).isTrue();
+        }
+        assertThat(paths.path("/api/payments/webhook").at("/post/security/0").has("webhookSignature")).isTrue();
+        assertThat(document.at("/components/schemas/ErrorBody/properties").size()).isEqualTo(5);
+        var responses=paths.path("/api/me").at("/get/responses");
+        assertThat(responses.at("/503/headers").has("Retry-After")).isTrue();
+        assertThat(responses.at("/429/content").path("application/json").at("/schema/$ref").asText())
+            .isEqualTo("#/components/schemas/ErrorBody");
         var operations=Map.of(
             "get",List.of("admin/orders/{id}/delay","admin/stats","admin/{resource}","me","me/addresses","notifications",
                 "orders","orders/{id}","orders/{id}/track","restaurants","restaurants/{id}/menu",
@@ -714,6 +808,7 @@ class PlatformTest {
                 "riders/{id}/offers/{offerId}/reject","support/ask","admin/orders/{id}/close","admin/failed-jobs/{failureId}/retry"),
             "put",List.of("admin/users/{id}/enabled","me/addresses/{id}","restaurants/me","riders/{id}/availability"),
             "patch",List.of("me"),"delete",List.of("me/addresses/{id}"));
+        assertThat(paths.valueStream().mapToInt(path->path.size()).sum()).isEqualTo(39);
         operations.forEach((method,routes)->routes.forEach(route->
             assertThat(paths.path("/api/"+route).path(method).path("responses").has("200")).as("%s %s",method,route).isTrue()));
         Map.of("orders","Idempotency-Key","payments/webhook","X-Signature").forEach((route,header)->{

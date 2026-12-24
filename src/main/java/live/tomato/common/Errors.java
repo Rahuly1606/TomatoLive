@@ -20,11 +20,30 @@ public class Errors {
     }
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ErrorBody> domain(ResponseStatusException e,HttpServletRequest r) {
-        return result(HttpStatus.valueOf(e.getStatusCode().value()),e.getReason(),r);
+        HttpStatus status=HttpStatus.valueOf(e.getStatusCode().value());
+        return result(status,e.getReason()==null?status.getReasonPhrase():e.getReason(),r);
     }
     @ExceptionHandler({MethodArgumentNotValidException.class,HttpMessageNotReadableException.class,
         org.springframework.web.bind.MissingRequestHeaderException.class,org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
     ResponseEntity<ErrorBody> invalid(HttpServletRequest r) { return result(HttpStatus.BAD_REQUEST,"Invalid request data",r); }
     @ExceptionHandler(DataIntegrityViolationException.class)
-    ResponseEntity<ErrorBody> conflict(HttpServletRequest r) { return result(HttpStatus.CONFLICT,"Record conflicts with existing data",r); }
+    ResponseEntity<ErrorBody> conflict(DataIntegrityViolationException error,HttpServletRequest r) {
+        if(error instanceof org.springframework.dao.DuplicateKeyException ||
+            error.getMostSpecificCause() instanceof java.sql.SQLException sql &&
+            java.util.Set.of("23505","23503","23514").contains(java.util.Objects.toString(sql.getSQLState(),"")))
+            return result(HttpStatus.CONFLICT,"Record conflicts with existing data",r);
+        return result(HttpStatus.INTERNAL_SERVER_ERROR,"Request could not be completed",r);
+    }
+
+    @ExceptionHandler({org.springframework.web.HttpRequestMethodNotSupportedException.class,
+        org.springframework.web.HttpMediaTypeNotSupportedException.class,
+        org.springframework.web.bind.MissingServletRequestParameterException.class,
+        org.springframework.web.servlet.resource.NoResourceFoundException.class})
+    ResponseEntity<ErrorBody> protocol(Exception error,HttpServletRequest request) throws Exception {
+        if(!request.getRequestURI().startsWith("/api/")) throw error;
+        var problem=(org.springframework.web.ErrorResponse)error;
+        var status=HttpStatus.valueOf(problem.getStatusCode().value());
+        return ResponseEntity.status(status).headers(problem.getHeaders())
+            .body(ErrorBody.of(status,status.getReasonPhrase(),request));
+    }
 }

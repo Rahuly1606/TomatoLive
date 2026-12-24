@@ -3,8 +3,6 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import live.tomato.rider.Locations;
 import static live.tomato.tracking.TrackingService.distance;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -43,7 +41,7 @@ public class DispatchService {
         logAttempt(order,reason);
     }
     private void logAttempt(UUID order,String reason) {
-        org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("result",reason).log("Dispatch attempt");
+        live.tomato.common.Committed.run(()->org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("result",reason).log("Dispatch attempt"));
     }
     @Transactional
     public void search(UUID order) {
@@ -142,11 +140,9 @@ public class DispatchService {
             insert into notifications(user_id,order_id,kind) select rider_id,order_id,'NEW_OFFER' from offered
             """).params(UUID.randomUUID(),order,rider,surge).update()==1) {
             logAttempt(order,"OFFERED");
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() {
-                    var listener=waiting.get(rider);
-                    if(listener!=null) listener.countDown();
-                }
+            live.tomato.common.Committed.run(()->{
+                var listener=waiting.get(rider);
+                if(listener!=null) listener.countDown();
             });
             return true;
         }

@@ -297,7 +297,7 @@ In a POSIX shell set `CUSTOMER_TOKEN` and `ORDER_ID` from the walkthrough. Repla
 curl -N -H "Authorization: Bearer $CUSTOMER_TOKEN" "http://localhost:8080/api/orders/$ORDER_ID/track"
 ```
 
-An admitted stream starts with an authorized snapshot. At 2,000 concurrent streams per instance, customers receive a `retry_later` event and should wait five seconds before reconnecting. The server samples current state every two seconds and sends changes and heartbeats. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
+An admitted stream starts with an authorized snapshot. At 2,000 concurrent streams per instance, customers receive a `retry_later` event and should wait five seconds before reconnecting. The server samples current state every two seconds and sends changes and heartbeats. A payment, availability or delay change without a more specific event produces another `snapshot`. Each change event carries the current state. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
 
 POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/support/ask`. The model selects a read-only lookup. The server formats facts from the authenticated order snapshot. The supported tool names are `order_status`, `rider_status`, `rider_location`, `eta`, `delay` and `payment`. [Groq](https://console.groq.com/docs/tool-use/overview) takes precedence when configured. Otherwise the backend can use [OpenAI](https://developers.openai.com/api/docs/guides/function-calling). Only matching words from a fixed English vocabulary are sent for tool selection. Keep questions free of personal information. Missing keywords, unavailable providers or exhausted budgets trigger a local lookup. Unusual phrasing and other languages can yield a general summary.
 
@@ -320,6 +320,12 @@ Use the same customer's token and order ID for each question. Compare the answer
 
 Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `fallback=false`. With no provider configured, expect `local` and `fallback=true`. Grade the facts and authorization separately from model selection. Exact wording and tool selection may vary.
 
+## API failures and tracing
+
+Each application API response includes a server-generated `X-Request-ID`. Include it when reporting an incident and omit credentials, addresses and payment bodies. JSON failures use `timestamp`, `status`, `error`, `message` and `path`. Honor `Retry-After` on 429 and transient 503 responses. Before repeating a write, reconcile the previous outcome or use its original idempotency key. A stream that already sent headers may terminate on an error. Reconnect for a current snapshot.
+
+The OpenAPI document uses bearer authentication by default. Registration, login, refresh and enabled evaluation actor creation require no bearer token. Webhooks use the signed `X-Signature` header. Evaluation reports require authentication.
+
 ## Configuration
 
 | Variable | Meaning |
@@ -333,7 +339,7 @@ Inspect `provider`, `fallback` and `tool`. A Groq call should show `groq` and `f
 | GROQ_API_KEY, GROQ_MODEL | Optional Groq tool calling, default model `openai/gpt-oss-20b` |
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
-| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The bundled Render service uses 6 and 20. |
+| DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The Render launcher defaults to 6 workers and 10 connections with bundled PostgreSQL, or 20 connections with an external database. |
 | DISPATCH_MAX_WAIT_SECONDS | Positive search window starting at READY or the latest operator retry, default 900. Existing offers keep their 30-second decision window. |
 
 ## Load test results

@@ -74,6 +74,39 @@ Provider selection allows eight simultaneous calls per instance. Redis budgets a
 
 Evaluation access expiration does not delete data. At the end of an evaluation, retire its dedicated data stores and snapshots under the agreed retention policy. Production operators must define retention for source orders, old replay payloads, event IDs, fingerprints, audit data and backups. Expiring replay records changes deduplication guarantees.
 
+### Monitoring and response
+
+The backend on-call engineer owns dispatch alerts and initiates restore with the database operator. Configure the monitoring system to read authenticated `/actuator/metrics/{name}` on each instance every 30 seconds. The thresholds below are proposed starting points for a rehearsal. External paging must be configured separately.
+
+| Signal | Response |
+|---|---|
+| `tomato.dispatch.database.sample.up` or `tomato.dispatch.broker.sample.up` is zero for two samples, or the corresponding `.sample.timestamp` is older than 90 seconds in Unix seconds | Check the dependency and scheduler. A depth of -1 means unknown. Treat missing telemetry as a monitoring failure. |
+| `tomato.dispatch.parked.depth` above zero or any increase in `tomato.dispatch.archive.errors` | Page on-call. Preserve the parked deliveries and follow the controlled redrive below. |
+| Rising `tomato.dispatch.rejections` or `tomato.dispatch.failed.depth` | Inspect consumer availability and database health, then reconcile `tomato.dispatch.failures` with failed jobs. |
+| `tomato.dispatch.oldest.ready.seconds` exceeds the search budget or `tomato.outbox.depth` grows for five minutes | Review unassigned READY work, including archived incidents. Check publisher confirms, available riders and the relay. Age is measured from the order update, including time before a retry. |
+| `hikaricp.connections.pending` positive for a minute | Check lock waits and connection limits before increasing concurrency. |
+
+The bundled PostgreSQL server allows 16 connections. The launcher accepts a pool of 1 through 10, leaving six slots including reserved connections. External deployments must budget the sum of all replica pools, rolling deployment overlap, migrations and operator access against the database limit. Keep signing keys stable across replicas and restarts.
+
+Use the response request ID to find the HTTP log, then the order ID and publish ID to follow a dispatch attempt. A publish attempt alone does not establish broker acceptance. Dispatch outcomes and processed webhooks are logged after database commit.
+
+### Controlled redrive
+
+Only the incident operator should consume `dispatch.parked`. Use manual acknowledgements. Record the incident ID, order ID, generation, timestamp and disposition in the restricted incident log. Quarantine malformed messages for investigation. Never send an unvalidated payload back to a worker.
+
+1. Restore the failing dependency. Check the current order, pending offers, assignment, outbox, failed job and latest recovery generation.
+2. For a matching unresolved READY order with no active dispatch work, publish **one** persistent copy to `dispatch.failed` with its original body, content type and `dispatch-generation`. Require mandatory routing and a positive publisher confirm. Keep the parked message unacknowledged on failure.
+3. Confirm the archived incident or a superseding outcome before acknowledging the parked copy. For stale or duplicate deliveries record the evidence and acknowledge without replay. Use the admin retry endpoint below for a verified archived failure. Never bulk replay or purge the queue.
+
+### Restore rehearsal
+
+Proposed rehearsal targets are a recovery point within five minutes and service restoration within 30 minutes. Confirm these with the service owner before deployment. The disposable bundled topology cannot guarantee either target. Production requires continuous database log archiving, tested backups, durable broker storage and independently recoverable secrets.
+
+1. Record the incident time, last durable database position and in-flight order counts. Stop admission, allow streams to close for up to 130 seconds, then drain publishers and consumers. Fence the old writers.
+2. Restore the database to an isolated destination, verify migrations and start a single production-profile replica with the intended signing keys. Revoke sessions if the backup predates revocations or the keys may be compromised. Require new GPS pings.
+3. Compare order and payment totals with the payment source. Replay missing signed events with original IDs only after reconciliation. Verify pending offers and their expiry, assignment counts against rider active slots, failed jobs, parked deliveries and outbox progress after leases expire. Do not create a second delivery for an assigned order.
+4. Verify readiness, authentication, replay of a known checkout key, tracking reconnect and a synthetic delivery before reopening traffic. Record actual data loss, time to recovery, discrepancies and operator approval. Pause rollout if any balance differs.
+
 ### Operator recovery
 
 Use an admin bearer token. Inspect `GET /api/admin/failed-jobs`, `GET /api/admin/attempts`, `GET /api/orders/{id}` and `GET /api/admin/orders/{id}/delay`. The failed-jobs list shows unresolved incidents. A queue failure or expired search window produces a DISPATCH_FAILURE delay and customer notification. The next eligible search after 900 seconds escalates by default. A pending offer retains its own deadline. The window also applies to existing READY work after upgrade.

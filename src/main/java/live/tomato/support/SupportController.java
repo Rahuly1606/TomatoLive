@@ -44,7 +44,8 @@ class SupportController {
         String answer=switch(tool) {
             case "eta" -> eta;
             case "payment" -> "The payment status is "+facts.payment_status()+".";
-            case "rider_status" -> facts.rider_id()==null?"A rider has not accepted this order.":
+            case "rider_status" -> Set.of("DELIVERED","CANCELLED").contains(facts.status())?"The order is closed.":
+                facts.rider_id()==null?"A rider has not accepted this order.":
                 "A rider accepted this order. "+(facts.rider_online()==null?"Current availability is unavailable.":facts.rider_online()?"The rider is online.":"The rider is offline.");
             case "rider_location" -> facts.rider_location()==null?"Current rider coordinates are unavailable.":
                 "The rider reported "+facts.rider_location().latitude()+", "+facts.rider_location().longitude()+" at "+facts.rider_location().timestamp()+".";

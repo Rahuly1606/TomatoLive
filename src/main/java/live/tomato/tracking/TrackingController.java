@@ -58,13 +58,7 @@ class TrackingController {
                     if(tick%5==0 && !db.sql("select exists(select 1 from sessions s join accounts a on a.id=s.account_id where s.id=? and a.enabled and s.expires_at>now())")
                         .param(UUID.fromString(jwt.getClaimAsString("sid"))).query(Boolean.class).single()) return;
                     var current=tick==0?first:sample.read();
-                    if(previous==null) event(response,out,"snapshot",current);
-                    else {
-                        if(!previous.status().equals(current.status())) event(response,out,"order_status",current);
-                        if(!Objects.equals(previous.rider_id(),current.rider_id())) event(response,out,"rider_assigned",current);
-                        if(!Objects.equals(previous.rider_location(),current.rider_location())) event(response,out,"rider_location",current);
-                        if(!Objects.equals(previous.eta_minutes(),current.eta_minutes())) event(response,out,"eta_updated",current);
-                    }
+                    for(String type:changes(previous,current)) event(response,out,type,current);
                     if(current.status().equals("DELIVERED")) { event(response,out,"delivery_completed",current); return; }
                     if(current.status().equals("CANCELLED")) return;
                     if (tick % 5 == 4) {
@@ -81,6 +75,19 @@ class TrackingController {
         };
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering","no").body(body);
     }
+    static List<String> changes(TrackingService.Snapshot previous,TrackingService.Snapshot current) {
+        if(previous==null) return List.of("snapshot");
+        if(previous.equals(current)) return List.of();
+        var types=new ArrayList<String>(4);
+        if(!previous.status().equals(current.status())) types.add("order_status");
+        if(!Objects.equals(previous.rider_id(),current.rider_id())) types.add("rider_assigned");
+        if(!Objects.equals(previous.rider_location(),current.rider_location())) types.add("rider_location");
+        if(!Objects.equals(previous.eta_minutes(),current.eta_minutes())) types.add("eta_updated");
+        // Existing events carry the whole snapshot. Payment, availability or delay
+        // can also change independently of all four event-specific fields.
+        return types.isEmpty()?List.of("snapshot"):types;
+    }
+
     private void event(jakarta.servlet.http.HttpServletResponse response,OutputStream out,String type,Object payload) throws IOException {
         out.write(("event: "+type+"\ndata: "+json.writeValueAsString(payload)+"\n\n").getBytes(StandardCharsets.UTF_8));
         out.flush();

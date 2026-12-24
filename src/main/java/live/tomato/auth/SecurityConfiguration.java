@@ -71,6 +71,7 @@ class SecurityConfiguration {
         settings.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s->!s.isEmpty()).toList());
         settings.setAllowedMethods(List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
         settings.setAllowedHeaders(List.of("Authorization","Content-Type","Idempotency-Key","Last-Event-ID"));
+        settings.setExposedHeaders(List.of("X-Request-ID","Retry-After"));
         var source=new org.springframework.web.cors.UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**",settings);
         return source;

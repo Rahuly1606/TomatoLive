@@ -31,6 +31,13 @@ class SupportControllerTest {
         when(response.body()).thenReturn(body);
         when(client.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any())).thenReturn(response);
     }
+    @Test void closedDeliveriesDoNotReportLiveAvailability() {
+        when(budget.reserve(customer)).thenReturn(false);
+        when(tracking.snapshot(any(),any())).thenReturn(new TrackingService.Snapshot(
+            order,"DELIVERED",UUID.randomUUID(),null,null,0,"SUCCEEDED","Order closed"));
+        var answer=support.ask(jwt,new SupportController.Question(order,"Is the rider online?"));
+        assertThat(answer.answer()).contains("closed").doesNotContain("offline","unavailable");
+    }
     @Test void modelSelectsToolButCannotSupplyDeliveryFacts() throws Exception {
         snapshot(12);
         provider(200,"{\"output\":[{\"type\":\"function_call\",\"name\":\"eta\",\"arguments\":\"{}\"},{\"type\":\"message\",\"text\":\"999 minutes\"}]}");

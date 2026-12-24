@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from simulation_checks import audit_ok, require
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--url", default="http://127.0.0.1:8080")
@@ -199,8 +200,8 @@ def track_once(oid):
         token = token.current()
     req = urllib.request.Request(base + f"/api/orders/{oid}/track", headers={"Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=10) as response:
-        assert response.readline().strip() == b"event: snapshot"
-        assert json.loads(response.readline().decode().removeprefix("data: "))["order_id"] == oid
+        require(response.readline().strip() == b"event: snapshot", "Expected an SSE snapshot")
+        require(json.loads(response.readline().decode().removeprefix("data: "))["order_id"] == oid, "Unexpected snapshot order")
 
 delivery_pool: futures.ThreadPoolExecutor
 
@@ -234,7 +235,7 @@ def poll(rider):
                 continue
             raise
         with lock:
-            assert oid not in assigned, "Order assigned twice"
+            require(oid not in assigned, "Order assigned twice")
             assigned[oid] = rider["id"]
             if oid in timing:
                 timing[oid]["accepted"] = time.monotonic()
@@ -262,7 +263,7 @@ def complete_delivery(rider, oid, endpoint):
         for status in ("PICKED_UP", "DELIVERED"):
             api("POST", f"/api/orders/{oid}/status", {"status": status}, rider["token"])
         actual = api("GET", f"/api/orders/{oid}", token=placed[oid]["token"])
-        assert actual["rider_id"] == rider["id"] and actual["status"] == "DELIVERED"
+        require(actual["rider_id"] == rider["id"] and actual["status"] == "DELIVERED", "Delivery or rider mismatch")
         with lock:
             delivered.add(oid)
             if oid in timing:
@@ -361,8 +362,7 @@ def paced_stage(label, seconds, rate):
                   lifecycle_seconds=distribution(s["delivered"]-s["scheduled"] for s in completions),
                   unexpected_errors=len(errors)-error_offset, audit=audit)
     result["passed"] = (count == len(ids) == len(completions) and result["created_in_window"] >= count-1
-                        and not result["unexpected_errors"] and all(audit.get(k)==0 for k in
-                        ("capacity_violations", "duplicate_assignments", "queue_processing_failures")))
+                        and not result["unexpected_errors"] and audit_ok(audit))
     if args.parallel_replay:
         result["verified_replays"] = verified_replays
         result["passed"] = result["passed"] and verified_replays == count
@@ -403,7 +403,7 @@ def verify_tracking():
             if line.startswith(b"event: "):
                 event = line.decode().strip().split(": ", 1)[1]
                 data = json.loads(stream.readline().decode().removeprefix("data: "))
-                assert data["order_id"] == oid and data["rider_id"] == rider["id"]
+                require(data["order_id"] == oid and data["rider_id"] == rider["id"], "Tracking identity mismatch")
                 print(event, data["status"], data["eta_minutes"], flush=True)
                 seen.add(event)
                 if event == "snapshot":
@@ -411,17 +411,17 @@ def verify_tracking():
                     time.sleep(5)
                     ping(.001)
                 elif event == "rider_location" and data["status"] == "DELIVERED":
-                    assert data["rider_location"] is None
+                    require(data["rider_location"] is None, "Location retained after delivery")
                 elif event == "rider_location":
-                    assert abs(data["rider_location"]["latitude"] - center["lat"] - .001) < .00001
+                    require(abs(data["rider_location"]["latitude"] - center["lat"] - .001) < .00001, "Unexpected rider latitude")
                     seen.add("movement")
                 elif event == "eta_updated" and data["status"] == "PICKED_UP":
-                    assert 0 < data["eta_minutes"] < initial
+                    require(0 < data["eta_minutes"] < initial, "ETA did not decrease")
                     api("POST", path + "/status", {"status": "DELIVERED"}, rider["token"])
                 elif event == "delivery_completed":
-                    assert data["status"] == "DELIVERED" and data["eta_minutes"] == 0
+                    require(data["status"] == "DELIVERED" and data["eta_minutes"] == 0, "Invalid terminal delivery")
                     break
-    assert {"snapshot", "movement", "eta_updated", "delivery_completed"} <= seen
+    require({"snapshot", "movement", "eta_updated", "delivery_completed"} <= seen, "Incomplete tracking sequence")
 
 timing = {}  # type: dict[str, dict[str, float]]
 if args.verify_tracking:
@@ -469,8 +469,7 @@ if args.endurance:
         audits = [api("POST", "/api/eval/report", {"orders":ids[i:i+1000]}, actors["customers"][0]["token"])
                   for i in range(0,len(ids),1000)]
         (folder/"audits.json").write_text(json.dumps(audits, indent=2))
-        passed = len(delivered)==args.orders==duplicate_prevented and not errors and not any(
-            row[key] for row in audits for key in ("capacity_violations","duplicate_assignments","queue_processing_failures"))
+        passed = len(delivered)==args.orders==duplicate_prevented and not errors and all(map(audit_ok, audits))
         checkpoint("passed" if passed else "failed")
     except BaseException:
         checkpoint("interrupted")
@@ -523,4 +522,4 @@ report = dict(audit, created=len(placed), paid=len(paid), ready=len(ready), assi
 Path("reports").mkdir(exist_ok=True)
 Path("reports/simulation.json").write_text(json.dumps(report, indent=2))
 print(json.dumps(report, indent=2))
-raise SystemExit(int(bool(errors or len(delivered)!=args.orders or audit.get("capacity_violations") or audit.get("duplicate_assignments"))))
+raise SystemExit(int(bool(errors or len(delivered)!=args.orders or not audit_ok(audit))))

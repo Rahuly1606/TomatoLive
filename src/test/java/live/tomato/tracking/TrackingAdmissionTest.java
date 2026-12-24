@@ -11,6 +11,19 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TrackingAdmissionTest {
+    @Test void independentSnapshotChangesAreVisibleWithoutRedundantFrames() {
+        UUID id=UUID.randomUUID(),rider=UUID.randomUUID();
+        var before=new TrackingService.Snapshot(id,"READY",rider,null,true,10,"PENDING","Waiting");
+        assertThat(TrackingController.changes(before,before)).isEmpty();
+        for(var after:java.util.List.of(
+                new TrackingService.Snapshot(id,"READY",rider,null,false,10,"PENDING","Waiting"),
+                new TrackingService.Snapshot(id,"READY",rider,null,true,10,"SUCCEEDED","Waiting"),
+                new TrackingService.Snapshot(id,"READY",rider,null,true,10,"PENDING","Overdue")))
+            assertThat(TrackingController.changes(before,after)).containsExactly("snapshot");
+        var picked=new TrackingService.Snapshot(id,"PICKED_UP",rider,null,true,8,"SUCCEEDED","Collected");
+        assertThat(TrackingController.changes(before,picked)).containsExactly("order_status","eta_updated");
+    }
+
     @Test void overloadSkipsLookupAndFailedLookupsReturnPermits() throws Exception {
         var tracking=mock(TrackingService.class);
         var controller=new TrackingController(tracking,null,new ObjectMapper());

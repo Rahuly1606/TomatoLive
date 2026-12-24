@@ -6,6 +6,12 @@ For timed dispatch, see the [latest measured build and full results](docs/render
 
 See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, order listing and SSE measurements and reproduction steps.
 
+## Recovery and contract checks
+
+Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a disposable database to a new name, starts the production profile with an empty Redis namespace and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata, protocol errors, broker failure and malformed messages. No real provider credentials are required.
+
+Run `python -B simulator/test_simulation_checks.py` and `python -B -O simulator/test_simulation_checks.py` to check that optimization cannot remove acceptance checks. Missing audit counters fail the run.
+
 ## Customer smoke test
 
 Use this test to verify order creation without a payment secret. Save the example as `smoke.py` outside the repository and run it with Python 3.10+ and assertions enabled. Each invocation creates synthetic accounts and one unpaid order. For a check without writes, use the [public API checks](DEPLOYMENT.md#check-a-running-service).

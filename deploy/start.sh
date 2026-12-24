@@ -4,7 +4,15 @@ cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
 export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
 export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
-export DB_POOL_SIZE=20 DISPATCH_WORKERS=6
+export DISPATCH_WORKERS="${DISPATCH_WORKERS:-6}"
+if [[ -z "${DATABASE_URL:-}" ]]; then
+    # PostgreSQL has 16 connections, including three reserved slots.
+    export DB_POOL_SIZE="${DB_POOL_SIZE:-10}"
+    [[ "$DB_POOL_SIZE" =~ ^([1-9]|10)$ ]] || { echo 'Bundled DB_POOL_SIZE must be 1-10'; exit 1; }
+else
+    export DB_POOL_SIZE="${DB_POOL_SIZE:-20}"
+    [[ "$DB_POOL_SIZE" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a positive DB_POOL_SIZE'; exit 1; }
+fi
 export SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=2
 export SPRING_DATA_REDIS_TIMEOUT=3s
 export JWT_SECRET="${JWT_SECRET:-$(openssl rand -base64 32)}"

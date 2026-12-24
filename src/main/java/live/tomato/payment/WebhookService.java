@@ -71,6 +71,6 @@ public class WebhookService {
                 throw new ResponseStatusException(CONFLICT,"Event identifier reused");
             return;
         }
-        org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("type",type).log("Payment webhook processed");
+        live.tomato.common.Committed.run(()->org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",order).addKeyValue("type",type).log("Payment webhook processed"));
     }
 }

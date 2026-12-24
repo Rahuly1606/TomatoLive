@@ -22,18 +22,36 @@ public class DispatchQueue {
     }
     @Bean Queue jobs() { return QueueBuilder.durable("dispatch").deadLetterExchange("").deadLetterRoutingKey("dispatch.failed").build(); }
     @Bean Queue failures() { return QueueBuilder.durable("dispatch.failed").build(); }
-    @Scheduled(initialDelay=30000,fixedDelay=30000)
-    public void logQueueHealth() {
-        rabbit.execute(channel -> {
-            var jobs=channel.queueDeclarePassive("dispatch");
-            var failures=channel.queueDeclarePassive("dispatch.failed");
-            org.slf4j.LoggerFactory.getLogger(getClass()).atInfo()
-                .addKeyValue("ready",jobs.getMessageCount()).addKeyValue("consumers",jobs.getConsumerCount())
-                .addKeyValue("failed_ready",failures.getMessageCount()).addKeyValue("failure_consumers",failures.getConsumerCount())
-                .log("Dispatch queue health");
-            return null;
-        });
+    @Bean Queue parking() { return QueueBuilder.durable("dispatch.parked").build(); }
+
+    // Keep the existing dead-letter topology. Only acknowledge exhausted archive
+    // deliveries once the persistent parking copy has been confirmed and routed.
+    @Bean org.springframework.amqp.rabbit.retry.MessageRecoverer dispatchRecoverer(
+            io.micrometer.core.instrument.MeterRegistry meters) {
+        return (message,cause)->{
+            if(!"dispatch.failed".equals(message.getMessageProperties().getConsumerQueue())) {
+                meters.counter("tomato.dispatch.rejections").increment();
+                throw new org.springframework.amqp.AmqpRejectAndDontRequeueException("Dispatch retries exhausted");
+            }
+            meters.counter("tomato.dispatch.archive.errors").increment();
+            var receipt=new CorrelationData(UUID.randomUUID().toString());
+            var copy=MessageBuilder.withBody(message.getBody())
+                .setContentType(message.getMessageProperties().getContentType())
+                .setDeliveryMode(MessageDeliveryMode.PERSISTENT)
+                .setMessageId(receipt.getId());
+            Object generation=message.getMessageProperties().getHeader("dispatch-generation");
+            if(generation!=null) copy.setHeader("dispatch-generation",generation);
+            try {
+                rabbit.send("","dispatch.parked",copy.build(),receipt);
+                if(!receipt.getFuture().get(3,TimeUnit.SECONDS).isAck() || receipt.getReturned()!=null)
+                    throw new IllegalStateException("Parking unconfirmed");
+            } catch(Exception failure) {
+                if(failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new org.springframework.amqp.ImmediateRequeueAmqpException("Parking unavailable",failure);
+            }
+        };
     }
+
     @Scheduled(scheduler="relayScheduler",fixedDelayString="${OUTBOX_INTERVAL_MS:250}")
     public void relay() throws Exception {
         // One atomic statement commits the claim before broker I/O. A crash leaves
@@ -54,10 +72,13 @@ public class DispatchQueue {
             for(var row:batch) {
                 CorrelationData receipt=new CorrelationData(UUID.randomUUID().toString());
                 rabbit.convertAndSend("","dispatch",row.get("order_id").toString(),message->{
+                    message.getMessageProperties().setMessageId(receipt.getId());
                     message.getMessageProperties().setHeader("dispatch-generation",row.get("generation"));
                     return message;
                 },receipt);
                 receipts.add(receipt);
+                org.slf4j.LoggerFactory.getLogger(getClass()).atInfo().addKeyValue("order_id",row.get("order_id"))
+                    .addKeyValue("publish_id",receipt.getId()).log("Dispatch publish attempted");
             }
             CompletableFuture.allOf(receipts.stream().map(CorrelationData::getFuture)
                 .toArray(CompletableFuture<?>[]::new)).get(3,TimeUnit.SECONDS);
