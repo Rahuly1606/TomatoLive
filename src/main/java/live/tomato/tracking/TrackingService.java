@@ -32,12 +32,32 @@ public class TrackingService {
         Delay delay=classify(row,status,rider,fresh);
         return new DelayReport(order,status,delay.name(),delay.description);
     }
-    private Map<String,Object> orderFacts(UUID order,Actor actor) {
-        return db.sql("""
-            select o.status,o.pickup_lat,o.pickup_lng,o.latitude,o.longitude,d.rider_id,r.active,r.available,p.status payment_status,
+    private static final String FACTS="""
+            select o.id,o.customer_id,o.status,o.pickup_lat,o.pickup_lng,o.latitude,o.longitude,d.rider_id,r.active,r.available,p.status payment_status,
             o.updated_at<now()-interval '15 minutes' prep_overdue,
             (select reason from dispatch_attempts where order_id=o.id order by id desc limit 1) reason
             from orders o join payments p on p.order_id=o.id left join assignments d on d.order_id=o.id left join riders r on r.id=d.rider_id
+            """;
+
+    private final StreamBatch<UUID,Map<String,Object>> periodic=new StreamBatch<>(this::loadOrders);
+
+    private Map<UUID,Map<String,Object>> loadOrders(Set<UUID> ids) {
+        var rows=new HashMap<UUID,Map<String,Object>>();
+        for(var row:db.sql(FACTS+" where o.id in (:ids)").param("ids",ids).query().listOfRows())
+            rows.put((UUID)row.get("id"),row);
+        return rows;
+    }
+
+    Snapshot periodicSnapshot(Actor owner,UUID order) {
+        owner.require("CUSTOMER");
+        var row=periodic.read(order);
+        if(row==null || !owner.id().equals(row.get("customer_id")))
+            throw new ResponseStatusException(NOT_FOUND,"Unknown order");
+        return snapshot(order,row);
+    }
+
+    private Map<String,Object> orderFacts(UUID order,Actor actor) {
+        return db.sql(FACTS+"""
             where o.id=? and (o.customer_id=? or ?)
             """).params(order,actor.id(),"ADMIN".equals(actor.role())).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
     }

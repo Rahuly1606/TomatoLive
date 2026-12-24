@@ -25,6 +25,23 @@ Start with [the relay](../src/main/java/live/tomato/dispatch/DispatchQueue.java)
 | L04 | Share the address value type, isolate session maintenance and separate provider protocols from customer-facing support. | [Place](../src/main/java/live/tomato/common/Place.java), [session maintenance](../src/main/java/live/tomato/auth/SessionMaintenance.java) and [provider protocols](../src/main/java/live/tomato/support/ToolProtocol.java). |
 | L05–L06 | Keep simulator checks active under optimized Python and define profile and availability update semantics. | [Simulator tests](../simulator/test_simulation_checks.py) and [request examples](../README.md#profile-and-availability-updates). |
 
+## Phase 8 follow-up
+
+| Re-audit item | Implementation and proof | Remaining boundary |
+|---|---|---|
+| R1 | Independent database deadline sweep under the order lock. InfrastructureTest stops RabbitMQ and PlatformTest replays delayed deliveries after closure. | Pending offers retain their existing expiry. Backlog and lock contention can delay a sweep. |
+| R2 | RecoveryTest fences the first app, backs up V10 and restores on three replacement services. It checks four orders, migration, session continuity and natural claim expiry. | The replacement containers are already running. Rehearse with actual backups, provisioning and production fencing. |
+| R3 | [Local dispatch trials and independent tracking](phase8-validation.md) | A short trial does not certify continuous load or real travel times. |
+| R4 | [V11 and V12](../MIGRATIONS.md#evaluation-retirement) minimize historical replay bodies and restrict retirement to explicitly selected expired runs. | Retention schedules and backup disposal require an operator. |
+| R5 | Redis group ceilings, limited simultaneous actor setup, separate GPS seeding and explicit proxy trust. | Verify ingress address handling, shared users and upload timeouts in deployment. |
+| R6–R7 | Progressive distance search, coalesced SQL and session checks before each stream tick. PlatformTest checks logout, disablement and refresh on live streams. | Exact surge and unavailable fleets can still require the full radius. A check cannot recall in-flight frames. |
+| R8 | Separate incident and active search age. Correlate publish results and async completion with IDs. | [Configure and rehearse external paging](../DEPLOYMENT.md#monitoring-and-response). |
+| R9 | Explicit availability and event data schemas with tests in both profiles. | Clients must still parse SSE framing and reconnect. |
+| R10 | [CI](../.github/workflows/test.yml) retains tested images on main. [Release verification](../ci/verify_release.py) compares the archive, commit and running image ID. | Check the trusted build origin, deployed artifact and persistent broker upgrade path. |
+| R11 | Optional order and incident cursors preserve existing offset parameters. | Filters can change membership during a scan. |
+| R12 | Free text stays in the closure record. Participants receive a fixed explanation. | Restrict audit access and retention. |
+| R13 | The admin payment review view derives one row per paid cancellation across webhook arrival orders. | Mock scope only. No provider reversal is initiated. |
+
 ## Before a production rollout
 
 - The service owner should agree on workload, latency, retention and data-loss limits. The [historical hosted runs](render-dispatch.md) and [local trials](phase6-dispatch.md) use different clocks and environments.

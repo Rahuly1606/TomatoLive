@@ -41,7 +41,7 @@ final class StreamSamples {
             try {
                 long now=clock.getAsLong();
                 if(value==null || now-sampledAt>=TimeUnit.SECONDS.toNanos(1)) {
-                    value=tracking.snapshot(key.owner(),key.order());
+                    value=tracking.periodicSnapshot(key.owner(),key.order());
                     sampledAt=now;
                 }
                 return value;

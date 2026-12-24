@@ -35,8 +35,8 @@ def wait_for(ready, label):
     raise RuntimeError(f"{label} did not become ready")
 
 
-def smoke(kind):
-    image = "tomato-phase6:" + kind
+def smoke(kind, image=None, revision=None):
+    image = image or "tomato-phase6:" + kind
     image_id = docker("image", "inspect", "--format", "{{.Id}}", image)
     print(f"Testing {kind} {image_id}", flush=True)
     network = "tomato-smoke-" + secrets.token_hex(8)
@@ -70,6 +70,12 @@ def smoke(kind):
                             REDIS_URL="redis://cache:6379", RABBITMQ_URL="amqp://tomato:" + broker_password + "@broker:5672")
         port = "8080" if kind == "api" else "10000"
         backend = start("backend", image_id, settings, "-p", "127.0.0.1::" + port)
+        if docker("inspect", "--format", "{{.Image}}", backend) != image_id:
+            raise RuntimeError("Unexpected running image")
+        if revision:
+            actual = docker("inspect", "--format", '{{index .Config.Labels "org.opencontainers.image.revision"}}', backend)
+            if actual != revision:
+                raise RuntimeError("Unexpected image revision")
         address = docker("port", backend, port + "/tcp")
         if not address.startswith("127.0.0.1:"):
             raise RuntimeError("Expected a local published port")
@@ -97,4 +103,7 @@ def smoke(kind):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("image", choices=("api", "bundled"))
-    smoke(parser.parse_args().image)
+    parser.add_argument("--image-ref")
+    parser.add_argument("--revision")
+    args = parser.parse_args()
+    smoke(args.image, args.image_ref, args.revision)

@@ -14,6 +14,8 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 | [V8](src/main/resources/db/migration/V8__dispatch_recovery.sql) | Operator retry history, exceptional closures with assignment or failure snapshots, and open kitchen work index |
 | [V9](src/main/resources/db/migration/V9__dispatch_concurrency.sql) | Outbox claim ownership, assignment workload snapshots, unfinished assignment index and wall-clock defaults for assignment and history writes |
 | [V10](src/main/resources/db/migration/V10__evaluation_isolation.sql) | Synthetic account membership, legacy actor quarantine and replay fingerprints |
+| [V11](src/main/resources/db/migration/V11__privacy_and_reconciliation.sql) | Fingerprint legacy replay objects, separate internal closure notes and expose paid cancellations for review |
+| [V12](src/main/resources/db/migration/V12__retire_evaluation.sql) | Restricted, explicit retirement function for expired synthetic batches |
 
 A deferred order foreign key allows the idempotency key to be claimed before the order is inserted. Both commit together. Concurrent duplicates wait on the primary key. A partial unique index enforces a single pending offer per order. A permanent order/rider pair prevents repeat offers. The assignment primary key prevents a second assignment for the same order. Rider capacity is checked on a conditional update and by a database constraint. Status transitions lock the order row before changing assignment or capacity state.
 
@@ -27,9 +29,15 @@ Start the [Compose demo](README.md#local-demo). From the repository root, open t
 docker compose exec postgres psql -U tomato -d tomato
 ```
 
-In `psql`, check for ten successful migrations, V1 through V10. Flyway stores the numeric part in `version`.
+In `psql`, check for twelve successful migrations, V1 through V12. Flyway stores the numeric part in `version`.
 
-V10 assigns each old session-only account its own run because prior batch membership was never recorded. Finish existing scenarios before upgrading and generate fresh actors afterward. New order keys and webhook events keep a SHA-256 fingerprint of the PostgreSQL JSONB text as a JSON string. Request key order and whitespace do not affect comparison. Legacy objects remain readable for replay. The migration does not erase historical payloads or the authoritative delivery address.
+V10 assigns each old session-only account its own run because prior batch membership was never recorded. Finish existing scenarios before upgrading and generate fresh actors afterward. New order keys and webhook events keep a SHA-256 fingerprint of the PostgreSQL JSONB text as a JSON string. Request key order and whitespace do not affect comparison. V11 converts legacy objects in place and keeps order IDs and event IDs stable. It leaves the authoritative delivery address intact. Rehearse on a copy first and budget for a table scan, row locks, WAL and backup retention. Stop old writers before migration. Rollback to software that expects the original payload requires restoring a matching backup and reconciling later writes.
+
+## Evaluation retirement
+
+On a dedicated evaluation database, stop traffic and workers and identify the exact run and account count. After 48 hours and session expiry, the migration owner can call `select retire_evaluation(:run_id)` using a bound UUID inside a transaction. Check the returned count against inventory before committing. First rehearse with a rollback. Access for PUBLIC is revoked. No cleanup runs automatically. The function rejects live accounts, operator history and cross-run work. It is unsuitable for individually quarantined legacy accounts linked across runs. Retire the entire isolated environment under the approved policy in that case.
+
+Remove disposable cache and broker state as part of retirement. A restore can reintroduce retired rows. Keep a separate record of retired run IDs, reapply retirement before admitting traffic and enforce the backup expiry policy. Keep production, audit and payment retention decisions separate from this synthetic procedure.
 
 ```sql
 SELECT version, script, success

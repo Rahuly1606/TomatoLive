@@ -283,7 +283,9 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /admin/orders/{id}/close | POST an audited exceptional cancellation for abandoned work, with the expected status, responsible account ID and reason |
 | /eval/actors, /eval/report | POST evaluation-only actor batch or aggregate order report |
 
-Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
+Order history accepts a zero-based `page` and an optional exact `status` or `ACTIVE`. For a moving list, omit `page` and pass the previous last order UUID as `after`. The anchor must belong to the caller's visible orders. Admin attempts, failed-jobs and audit accept `before` with the previous last numeric ID instead of a page number. Offset pages can shift as data changes. Cursors keep the sort boundary stable, while membership can still change. Admin resources include users, customers, restaurants, riders, orders, payments, offers, attempts, deliveries, failed-jobs and audit. The Actuator metrics endpoint requires an admin token.
+
+Admin closure reasons stay in the operations audit. Participants see "Closed by operations". The mock accepts signed payment successes even after cancellation. Review `GET /api/admin/payment-reviews` for paid cancellations, including late events. Each order appears once. The mock does not transfer or refund money.
 
 ### Receive offers without repeated polling
 

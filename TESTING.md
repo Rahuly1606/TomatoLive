@@ -2,13 +2,13 @@
 
 For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and checks ten selected operations, two required headers and the tracking media type. Use the Maven suite for the full route inventory. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
 
-For timed dispatch, see the [five local Phase 6 trials](docs/phase6-dispatch.md) and [earlier Render results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
+For the newest [Phase 8 validation](docs/phase8-validation.md), see the short trials, independent tracking measurements and reproduction commands. For earlier timed dispatch, see the [five local Phase 6 trials](docs/phase6-dispatch.md) and [earlier Render results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
 
 See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, order listing and SSE measurements and reproduction steps.
 
 ## Recovery and contract checks
 
-Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a disposable database to a new name, starts the production profile with an empty Redis namespace and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata and protocol errors. `InfrastructureTest` runs the broker, database and Redis disruptions, malformed deliveries and quota scenarios in a separate disposable stack. No real provider credentials are required.
+Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a V10 backup into a separate PostgreSQL container, applies the latest migrations, starts the production profile with new Redis and RabbitMQ instances and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It lets a relay lease expire naturally and checks a historical replay key. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata and protocol errors. `InfrastructureTest` runs the broker, database and Redis disruptions, malformed deliveries and quota scenarios in a separate disposable stack. No real provider credentials are required.
 
 Run `python -B -m unittest discover -s simulator` and `python -B -O -m unittest discover -s simulator` to check that optimization cannot remove acceptance checks. Missing audit counters fail the run.
 
@@ -214,7 +214,7 @@ Import `postman/TomatoLive.postman_collection.json`. Set a Postman environment v
 
 ## Provider and infrastructure boundaries
 
-Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client ramps up in groups of 25 with 300 ms pauses to reach 2,000 concurrent subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
+Use `node simulator/streams.mjs 1000 --distinct` for 1,000 different orders across 100 customers. The opt-in `LocalPerformanceBenchmark#localWorkloads` uses this distribution and counts both order and session queries. Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client ramps up in groups of 25 with 300 ms pauses to reach 2,000 concurrent subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
 
 The historical endurance attempts were interrupted. The five two-minute trials do not establish a 24-hour result.
 

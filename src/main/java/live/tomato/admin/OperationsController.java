@@ -54,7 +54,18 @@ class OperationsController {
             (select count(*) from outbox) dispatch_backlog,(select count(*) from riders where active>capacity) capacity_violations
             """).query().singleRow();
     }
-    @GetMapping("/admin/{resource}") List<Map<String,Object>> operations(@PathVariable String resource,@RequestParam(defaultValue="0") int page) {
+    @GetMapping("/admin/{resource}") List<Map<String,Object>> operations(@PathVariable String resource,@RequestParam(defaultValue="0") int page,
+            @RequestParam(required=false) Long before) {
+        if(before!=null) {
+            if(page!=0 || before<=0) throw new ResponseStatusException(BAD_REQUEST,"Use page or a positive before ID");
+            String table=switch(resource) {
+                case "attempts" -> "dispatch_attempts";
+                case "failed-jobs" -> "failed_dispatch_jobs";
+                case "audit" -> "admin_audit";
+                default -> throw new ResponseStatusException(BAD_REQUEST,"Cursor unavailable for this resource");
+            };
+            return db.sql("select * from "+table+" where id<? order by id desc limit 100").param(before).query().listOfRows();
+        }
         String sql=switch(resource) {
             case "users" -> "select id,name,role,enabled from accounts order by created_at desc,id";
             case "customers" -> "select id,name,enabled from accounts where role='CUSTOMER' order by created_at desc,id";
@@ -66,6 +77,7 @@ class OperationsController {
             case "expired-offers" -> "select * from offers where status='EXPIRED' order by expires_at desc,id";
             case "active-deliveries" -> "select * from assignments where completed_at is null order by assigned_at desc,order_id";
             case "completed-deliveries" -> "select * from assignments where completed_at is not null order by completed_at desc,order_id";
+            case "payment-reviews" -> "select * from payment_reviews order by order_id";
             case "payments" -> "select * from payments order by order_id";
             case "attempts" -> "select * from dispatch_attempts order by id desc";
             case "failed-jobs" -> "select * from failed_dispatch_jobs order by id desc";

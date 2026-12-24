@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 public class DispatchMetrics {
     private final RabbitAdmin rabbit;
     private final JdbcClient db;
-    private final AtomicLong depth,dead,parked,expired,assigned,failed,backlog,readyAge;
+    private final AtomicLong depth,dead,parked,expired,assigned,failed,backlog,readyAge,incidentAge;
     private final AtomicLong brokerUp,dbUp,brokerTime,dbTime;
 
     DispatchMetrics(ConnectionFactory factory,JdbcClient db,MeterRegistry metrics) {
@@ -26,6 +26,7 @@ public class DispatchMetrics {
         failed=metrics.gauge("tomato.dispatch.failures",new AtomicLong(-1));
         backlog=metrics.gauge("tomato.outbox.depth",new AtomicLong(-1));
         readyAge=metrics.gauge("tomato.dispatch.oldest.ready.seconds",new AtomicLong(-1));
+        incidentAge=metrics.gauge("tomato.dispatch.oldest.incident.seconds",new AtomicLong(-1));
         brokerUp=metrics.gauge("tomato.dispatch.broker.sample.up",new AtomicLong());
         dbUp=metrics.gauge("tomato.dispatch.database.sample.up",new AtomicLong());
         brokerTime=metrics.gauge("tomato.dispatch.broker.sample.timestamp",new AtomicLong());
@@ -64,21 +65,26 @@ public class DispatchMetrics {
                 select (select count(*) from offers where status='EXPIRED') expired,
                        (select count(*) from assignments) assigned,
                        (select count(*) from failed_dispatch_jobs) failed,
+                       (select coalesce(extract(epoch from now()-min(at))::bigint,0) from failed_dispatch_jobs) incident_age,
                        (select count(*) from outbox) backlog,
-                       coalesce((select greatest(0,extract(epoch from now()-min(o.updated_at)))::bigint
+                       coalesce((select greatest(0,extract(epoch from now()-min(coalesce(
+                           (select retried_at from dispatch_recoveries where order_id=o.id
+                            order by failure_id desc limit 1),o.updated_at))))::bigint
                            from orders o where o.status='READY'
+                           and not exists(select 1 from failed_dispatch_jobs j where j.order_id=o.id)
                            and not exists(select 1 from assignments a where a.order_id=o.id)),0) age
                 """).query().singleRow();
             expired.set((long)row.get("expired"));
             assigned.set((long)row.get("assigned"));
             failed.set((long)row.get("failed"));
             backlog.set((long)row.get("backlog"));
+            incidentAge.set((long)row.get("incident_age"));
             readyAge.set((long)row.get("age"));
             dbTime.set(java.time.Instant.now().getEpochSecond());
             dbUp.set(1);
         } catch(RuntimeException unavailable) {
             dbUp.set(0);
-            for(var gauge:java.util.List.of(expired,assigned,failed,backlog,readyAge)) gauge.set(-1);
+            for(var gauge:java.util.List.of(expired,assigned,failed,backlog,readyAge,incidentAge)) gauge.set(-1);
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("Dispatch database sample unavailable");
         }
     }

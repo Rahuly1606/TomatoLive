@@ -8,6 +8,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid lo
 const base = "http://127.0.0.1:" + port + "/api";
 const target = Number(process.argv[2] || 2000);
 if (!Number.isInteger(target) || target < 1 || target > 2000) throw Error("Expected 1–2000 streams");
+const distinct = process.argv[3] === "--distinct";
+const customers = distinct ? Math.min(target, 100) : 10;
 const orders = [];
 const requests = [];
 const errors = [];
@@ -73,12 +75,12 @@ async function waitFor(condition, seconds) {
     while (!condition() && Date.now() < until) await delay(250);
 }
 
-const actors = await post("/eval/actors", {riders:0, customers:10, restaurants:1,
+const actors = await post("/eval/actors", {riders:0, customers, restaurants:1,
     near:{lat:13.08,lng:80.27}, rider_capacity:1});
 const shop = actors.restaurants[0];
 try {
-    for (let i=0; i<Math.min(target,100); i++) {
-        const {token} = actors.customers[i%10];
+    for (let i=0; i<(distinct ? target : Math.min(target,100)); i++) {
+        const {token} = actors.customers[i%customers];
         const order = await post("/orders", {restaurant_id:shop.id, items:[{item_id:shop.item_id,quantity:1}],
             destination:{address:"Stream test",latitude:13.09,longitude:80.28}},token);
         orders.push({id:order.id,token});
@@ -100,7 +102,7 @@ try {
     requests.forEach(request => request.destroy());
 }
 const passed = peak === target && heartbeats.size === target && cancelled.size === target && !errors.length;
-const report = {target, orders:orders.length, customers:10, snapshots, peak, heartbeats:heartbeats.size,
+const report = {target, orders:orders.length, customers, snapshots, peak, heartbeats:heartbeats.size,
     terminalEvents:cancelled.size, errorCount:errors.length, errors:errors.slice(0,10), passed};
 await mkdir("reports",{recursive:true});
 await writeFile("reports/streams-"+Date.now()+".json", JSON.stringify(report,null,2));

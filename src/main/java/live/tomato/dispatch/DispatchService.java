@@ -49,21 +49,7 @@ public class DispatchService {
         if(!"READY".equals(o.get("status"))) return;
         // Use a fresh snapshot after the order lock. A competing worker may have
         // committed an assignment, offer or terminal failure while we waited.
-        var overdue=db.sql("""
-            select coalesce((select retried_at from dispatch_recoveries where order_id=o.id
-                             order by failure_id desc limit 1),o.updated_at)
-                   + make_interval(secs=>?) <= clock_timestamp()
-            from orders o where id=?
-              and not exists(select 1 from assignments where order_id=o.id)
-              and not exists(select 1 from offers where order_id=o.id and status='PENDING')
-              and not exists(select 1 from failed_dispatch_jobs where order_id=o.id)
-            """).params(maxWaitSeconds,order).query(Boolean.class).optional();
-        if(overdue.isEmpty()) return;
-        if(overdue.get()) {
-            db.sql("delete from outbox where order_id=?").param(order).update();
-            archive(order,"DISPATCH_TIMEOUT");
-            return;
-        }
+        if(blockedOrExpired(order)) return;
         boolean surge=false;
         for(int pass=0;pass<2;pass++) {
             var selection=selectRider(order,o);
@@ -76,6 +62,43 @@ public class DispatchService {
         attempt(order,"NO_ELIGIBLE_RIDER",surge);
         retry(order,surge?3:15);
     }
+    private boolean blockedOrExpired(UUID order) {
+        var overdue=db.sql("""
+            select coalesce((select retried_at from dispatch_recoveries where order_id=o.id
+                             order by failure_id desc limit 1),o.updated_at)
+                   + make_interval(secs=>?) <= clock_timestamp()
+            from orders o where id=?
+              and not exists(select 1 from assignments where order_id=o.id)
+              and not exists(select 1 from offers where order_id=o.id and status='PENDING')
+              and not exists(select 1 from failed_dispatch_jobs where order_id=o.id)
+            """).params(maxWaitSeconds,order).query(Boolean.class).optional();
+        if(overdue.isEmpty()) return true;
+        if(overdue.get()) {
+            db.sql("delete from outbox where order_id=?").param(order).update();
+            archive(order,"DISPATCH_TIMEOUT");
+            return true;
+        }
+        return false;
+    }
+
+    // Independent of Redis, broker delivery and relay leases. Recheck after locking
+    // because retry, acceptance and closure can have committed since the scan began.
+    @Scheduled(scheduler="sweepScheduler",fixedDelay=5000)
+    @Transactional
+    public void expireDispatchWindows() {
+        var candidates=db.sql("""
+            select o.id from orders o
+            where o.status='READY' and o.updated_at<=now()-make_interval(secs=>:seconds)
+              and not exists(select 1 from dispatch_recoveries d where d.order_id=o.id
+                             and d.retried_at>now()-make_interval(secs=>:seconds))
+              and not exists(select 1 from assignments a where a.order_id=o.id)
+              and not exists(select 1 from offers f where f.order_id=o.id and f.status='PENDING')
+              and not exists(select 1 from failed_dispatch_jobs j where j.order_id=o.id)
+            order by o.updated_at,o.id limit 100 for update of o skip locked
+            """).param("seconds",maxWaitSeconds).query(UUID.class).list();
+        candidates.forEach(this::blockedOrExpired);
+    }
+
     // Called under the order lock after checking eligibility for archival.
     void archive(UUID order,String reason) {
         db.sql("insert into failed_dispatch_jobs(order_id) values(?)").param(order).update();
@@ -90,8 +113,12 @@ public class DispatchService {
         var choice=selectRider(order,shop,nearby);
         // More supply can only lower pressure. Defer locking on possible surge until
         // the full search, also used if the nearest group has no eligible rider.
-        if(nearby.truncated() && choice.get("rider")==null)
-            return selectRider(order,shop,locations.ranked(lat,lng));
+        // Grow the prefix geometrically. Never discard a farther eligible rider
+        // or declare surge until all potential supply has been counted.
+        for(int limit=256;nearby.truncated() && choice.get("rider")==null;limit=limit>=4096?0:limit*4) {
+            nearby=locations.ranked(lat,lng,limit);
+            choice=selectRider(order,shop,nearby);
+        }
         return choice;
     }
     private Map<String,Object> selectRider(UUID order,UUID shop,Locations.Ranked ranked) {

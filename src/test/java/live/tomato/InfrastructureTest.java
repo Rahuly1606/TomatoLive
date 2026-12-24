@@ -48,13 +48,24 @@ class InfrastructureTest {
         db.sql("insert into restaurants values(?,'Shop',25,40,true)").param(shop).update();
         UUID order=fixtureReady(shop,fixtureAccount("CUSTOMER"));
         UUID rider=fixtureRider(true,25.001);
+        UUID overdue=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("insert into payments(order_id,status) values(?,'SUCCEEDED')").param(overdue).update();
         try {
             assertThat(rabbit.execInContainer("rabbitmqctl","stop_app").getExitCode()).isZero();
             db.sql("insert into outbox(order_id) values(?)").param(order).update();
+            db.sql("insert into outbox(order_id,claim_id,due) values(?,gen_random_uuid(),now()+interval '30 seconds')")
+                .param(overdue).update();
+            db.sql("update orders set updated_at=now()-interval '16 minutes' where id=?").param(overdue).update();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(15)).until(()->
+                db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(overdue).query(Integer.class).single()==1);
+            dispatch.expireDispatchWindows();
+            assertThat(db.sql("select count(*) from outbox where order_id=?").param(overdue).query(Integer.class).single()).isZero();
             metrics.sampleBroker();
             assertThat(meters.get("tomato.dispatch.broker.sample.up").gauge().value()).isZero();
             assertThat(meters.get("tomato.dispatch.queue.depth").gauge().value()).isEqualTo(-1);
             metrics.sampleDatabase();
+            assertThat(meters.get("tomato.dispatch.oldest.ready.seconds").gauge().value()).isLessThan(900);
+            assertThat(meters.get("tomato.dispatch.oldest.incident.seconds").gauge().value()).isGreaterThanOrEqualTo(0);
             assertThat(meters.get("tomato.outbox.depth").gauge().value()).isGreaterThanOrEqualTo(1);
             assertThat(meters.get("tomato.dispatch.database.sample.up").gauge().value()).isEqualTo(1);
             org.awaitility.Awaitility.await().during(java.time.Duration.ofSeconds(1)).atMost(java.time.Duration.ofSeconds(5))
@@ -64,6 +75,9 @@ class InfrastructureTest {
         }
         locations.update(rider,new live.tomato.rider.Locations.Ping(25.001,40.0,java.time.Instant.now()));
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(45)).until(()->!dispatch.pending(rider).isEmpty());
+        dispatch.search(overdue);
+        assertThat(db.sql("select count(*) from notifications where order_id=? and kind='DISPATCH_FAILURE'")
+            .param(overdue).query(Integer.class).single()).isOne();
         dispatch.search(order);
         assertThat(dispatch.pending(rider)).hasSize(1);
     }
@@ -82,6 +96,18 @@ class InfrastructureTest {
         assertThat(incident.getMessageProperties().getHeaders()).containsEntry("dispatch-generation",42L);
         assertThat(meters.get("tomato.dispatch.rejections").counter().count()).isPositive();
         assertThat(meters.get("tomato.dispatch.archive.errors").counter().count()).isPositive();
+    }
+
+    @Test void globalQuotaSurvivesChangingForwardedAddresses(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        cache.opsForValue().set("quota:eval","12",Duration.ofSeconds(60));
+        try {
+            for(String address:java.util.List.of("192.0.2.1","192.0.2.2")) {
+                var headers=new HttpHeaders();
+                headers.set("X-Forwarded-For",address);
+                assertRetry(http.postForEntity("/api/eval/actors",new HttpEntity<>(Map.of(),headers),
+                    tools.jackson.databind.JsonNode.class),HttpStatus.TOO_MANY_REQUESTS,"60","/api/eval/actors");
+            }
+        } finally { cache.delete("quota:eval"); }
     }
 
     @Test void rateLimitUsesApiErrorShape(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {

@@ -102,7 +102,7 @@ stateDiagram-v2
 
 ## Dispatch
 
-**Selection.** Redis GEO ranks riders within the configured pickup radius (15 km by default). Dispatch starts with the nearest 64 entries and uses one extra result to detect truncation. If that group has no eligible rider or suggests surge, dispatch uses the full radius before deciding. Additional supply can only reduce pressure. PostgreSQL counts pending reservations per candidate using the existing rider and expiry index. The search excludes expired GPS records, unavailable riders, disabled accounts and riders already offered this order. Each active delivery and each unexpired pending offer uses one potential slot. Workers skip locked rider rows and recheck GPS and capacity after selection. If the first pass saw spare slots but could not create an offer, the worker refreshes the candidates once before scheduling a retry.
+**Selection.** Redis GEO ranks riders within the configured pickup radius (15 km by default). Dispatch starts with the nearest 64 entries and uses one extra result to detect truncation. If that group has no eligible rider or suggests surge, dispatch expands the prefix to 256, 1,024 and 4,096 as needed, then checks the full radius if still inconclusive. Additional supply can only reduce pressure. PostgreSQL counts pending reservations per candidate using the existing rider and expiry index. The search excludes expired GPS records, unavailable riders, disabled accounts and riders already offered this order. Each active delivery and each unexpired pending offer uses one potential slot. Workers skip locked rider rows and recheck GPS and capacity after selection. If the first pass saw spare slots but could not create an offer, the worker refreshes the candidates once before scheduling a retry.
 
 **Surge.** Demand counts the restaurant’s READY orders without an assignment, pending offer or terminal failure. Surge begins when at least two orders are waiting and demand exceeds nearby supply. Distance remains the primary ranking criterion. During surge, equal distances favor the rider with more free slots. A failed search retries after 3 seconds during surge and 15 seconds otherwise.
 
@@ -119,6 +119,8 @@ flowchart TD
   Lock --> Deadline{Search window expired?}
   Deadline -->|yes| Archive[Archive incident and notify customer]
   Deadline -->|no| GEO[Search by increasing pickup distance]
+  Ready --> Sweep[Database sweep every five seconds]
+  Sweep -->|overdue and still eligible| Archive
   Archive -->|operator retry| Relay
   Archive -->|operator closure| Closed[Cancel with audit record]
   GEO --> Eligible{Fresh available rider with room?}
@@ -133,11 +135,11 @@ The broker can deliver the message before the publisher receives confirmation. A
 
 The relay has a dedicated scheduler thread. Expiry and stranded-order recovery share two other threads. Broker probes, metrics and session cleanup use the two maintenance threads. All three pools still share the application's database connections. Fixed delays are measured from completion, so a slow job does not overlap its next invocation.
 
-One PostgreSQL statement claims up to 32 due outbox rows using a batch UUID and sets their next eligible time 30 seconds ahead. The statement commits before publication. After sending, the relay waits up to three seconds for the batch of confirms together. This budget excludes the send calls. An acknowledged, routed batch deletes only matching claims. Failure makes rows still owned by that batch due again. Retry and expiry replace the due time and clear ownership, so late confirmation cannot erase a new retry. A crash or a send lasting beyond the lease can cause another publication. Consumers must remain idempotent.
+One PostgreSQL statement claims up to 32 due outbox rows using a batch UUID and sets their next eligible time 30 seconds ahead. The statement commits before publication. After sending, the relay waits up to three seconds for the batch of confirms together. This budget excludes the send calls. An acknowledged, routed batch deletes only matching claims. A publish failure makes rows still owned by that batch due after two seconds. Retry and expiry replace the due time and clear ownership, so late confirmation cannot erase a new retry. A crash or a send lasting beyond the lease can cause another publication. Consumers must remain idempotent.
 
 If archival exhausts its retries, the listener publishes a persistent copy to `dispatch.parked`. It preserves the body, content type and recovery generation. A missing route, negative acknowledgement or confirm timeout requests requeue of the original delivery. Delivery is at least once. The queue has no automatic consumer. See [operator recovery](DEPLOYMENT.md#operator-recovery).
 
-The search window defaults to 900 seconds from READY or the last operator retry. The first eligible search after the deadline archives DISPATCH_TIMEOUT. Operators can [retry or close an incident](DEPLOYMENT.md#operator-recovery). Retry moves the failed row into dispatch_recoveries and commits an outbox entry under the order lock. The relay includes the most recent resolved failure ID in the dispatch-generation header so an older dead letter cannot close the new search window. The message body remains the order UUID.
+The search window defaults to 900 seconds from READY or the last operator retry. The first eligible search or independent database sweep after the deadline archives DISPATCH_TIMEOUT. Every five seconds the sweep locks up to 100 overdue orders, skipping locked rows. It rechecks assignments, pending offers, retries and failures before removing any outbox claim and recording the incident. Broker downtime cannot suppress this check. A live offer can still be accepted until expiry. Operators can [retry or close an incident](DEPLOYMENT.md#operator-recovery). Retry moves the failed row into dispatch_recoveries and commits an outbox entry under the order lock. The relay includes the most recent resolved failure ID in the dispatch-generation header so an older dead letter cannot close the new search window. The message body remains the order UUID.
 
 Account disablement serializes with checkout and rider acceptance through account locks. A restaurant with PLACED or ACCEPTED work or a rider with an unfinished assignment cannot be disabled. Exceptional closure records the prior state and assignment or incident in fulfilment_closures. A cancelled assignment leaves the active assignments table and does not count as a delivery. Its historical interval is therefore outside assignment-only evaluation reports.
 
@@ -166,7 +168,7 @@ stateDiagram-v2
 
 ## Tracking
 
-The order detail endpoint reads the order, payment, assignment, items and history in one read-only repeatable-read transaction. Customer ETA uses that same order and assignment after the transaction ends. GPS remains an independent Redis sample. Each SSE connection gets its own fresh, authorized snapshot. On subsequent two-second ticks, streams on the same instance for the same customer and order can reuse a sample less than one second old. Each stream checks its own token and session and emits its own events. The final disconnect drops the sample.
+The order detail endpoint reads the order, payment, assignment, items and history in one read-only repeatable-read transaction. Customer ETA uses that same order and assignment after the transaction ends. GPS remains an independent Redis sample. Each SSE connection gets its own fresh, authorized snapshot. On subsequent two-second ticks, streams on the same instance for the same customer and order can reuse a sample less than one second old. On each tick the server checks token expiry and current session ownership after reading the snapshot, before emitting frames. Revocation takes effect at that check. In-flight bytes can still arrive. Concurrent periodic reads and session checks use separate batches of up to 128 keys collected over approximately 8 ms. Each reader checks its own account against the result. The final disconnect drops the sample.
 
 ```mermaid
 sequenceDiagram

@@ -82,13 +82,18 @@ public class DispatchQueue {
             }
             CompletableFuture.allOf(receipts.stream().map(CorrelationData::getFuture)
                 .toArray(CompletableFuture<?>[]::new)).get(3,TimeUnit.SECONDS);
-            for(var receipt:receipts) {
+            for(int i=0;i<receipts.size();i++) {
+                var receipt=receipts.get(i);
+                org.slf4j.LoggerFactory.getLogger(getClass()).atInfo()
+                    .addKeyValue("order_id",batch.get(i).get("order_id")).addKeyValue("publish_id",receipt.getId())
+                    .addKeyValue("ack",receipt.getFuture().join().isAck()).addKeyValue("returned",receipt.getReturned()!=null)
+                    .log("Dispatch publish result");
                 if(!receipt.getFuture().join().isAck() || receipt.getReturned()!=null)
                     throw new IllegalStateException("Dispatch broker did not accept message");
             }
         } catch(Exception failure) {
             if(failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            db.sql("update outbox set claim_id=null,due=now() where claim_id=?").param(claim).update();
+            db.sql("update outbox set claim_id=null,due=now()+interval '2 seconds' where claim_id=?").param(claim).update();
             throw failure;
         }
         db.sql("delete from outbox where claim_id=?").param(claim).update();

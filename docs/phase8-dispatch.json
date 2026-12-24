@@ -1,0 +1,292 @@
+[
+  {
+    "trial": 1,
+    "peak": {
+      "stage": "peak",
+      "started_utc": "2026-12-24T09:22:48.500691+00:00",
+      "finished_utc": "2026-12-24T09:24:48.545946+00:00",
+      "target_orders_per_second": 2.5,
+      "window_seconds": 120,
+      "scheduled": 300,
+      "issue_seconds": 90,
+      "created": 300,
+      "created_in_window": 300,
+      "accepted_by_client_in_window": 300,
+      "last_accept_response": 90.375,
+      "paid": 300,
+      "ready": 300,
+      "assigned": 300,
+      "delivered": 300,
+      "delivered_in_window": 300,
+      "outstanding_at_window_end": 0,
+      "delivered_per_second_in_window": 2.5,
+      "drain_seconds": 0.0,
+      "create_latency_seconds": {
+        "p50": 0.031,
+        "p95": 0.063,
+        "p99": 0.109
+      },
+      "launch_lag_seconds": {
+        "p50": 0.0,
+        "p95": 0.016,
+        "p99": 0.025
+      },
+      "lifecycle_seconds": {
+        "p50": 0.512,
+        "p95": 0.784,
+        "p99": 0.931
+      },
+      "unexpected_errors": 0,
+      "audit": {
+        "capacity_violations": 0,
+        "duplicate_assignments": 0,
+        "expired_offers": 0,
+        "rejected_offers": 0,
+        "mean_dispatch_seconds": 0.18632418333333334,
+        "mean_assignment_seconds": 0.28854575,
+        "queue_processing_failures": 0
+      },
+      "passed": true
+    },
+    "database": {
+      "created": 300,
+      "assigned": 300,
+      "riders": 30,
+      "delivered": 300,
+      "failures": 0,
+      "backlog": 0
+    }
+  },
+  {
+    "trial": 2,
+    "peak": {
+      "stage": "peak",
+      "started_utc": "2026-12-24T09:25:39.196955+00:00",
+      "finished_utc": "2026-12-24T09:27:39.232440+00:00",
+      "target_orders_per_second": 2.5,
+      "window_seconds": 120,
+      "scheduled": 300,
+      "issue_seconds": 90,
+      "created": 300,
+      "created_in_window": 300,
+      "accepted_by_client_in_window": 300,
+      "last_accept_response": 90.15699999999924,
+      "paid": 300,
+      "ready": 300,
+      "assigned": 300,
+      "delivered": 300,
+      "delivered_in_window": 300,
+      "outstanding_at_window_end": 0,
+      "delivered_per_second_in_window": 2.5,
+      "drain_seconds": 0.0,
+      "create_latency_seconds": {
+        "p50": 0.016,
+        "p95": 0.047,
+        "p99": 0.063
+      },
+      "launch_lag_seconds": {
+        "p50": 0.0,
+        "p95": 0.013,
+        "p99": 0.019
+      },
+      "lifecycle_seconds": {
+        "p50": 0.422,
+        "p95": 0.644,
+        "p99": 0.738
+      },
+      "unexpected_errors": 0,
+      "audit": {
+        "capacity_violations": 0,
+        "duplicate_assignments": 0,
+        "expired_offers": 0,
+        "rejected_offers": 0,
+        "mean_dispatch_seconds": 0.15931323666666666,
+        "mean_assignment_seconds": 0.25147249666666666,
+        "queue_processing_failures": 0
+      },
+      "passed": true
+    },
+    "database": {
+      "created": 300,
+      "assigned": 300,
+      "riders": 27,
+      "delivered": 300,
+      "failures": 0,
+      "backlog": 0
+    }
+  },
+  {
+    "trial": 3,
+    "peak": {
+      "stage": "peak",
+      "started_utc": "2026-12-24T09:28:28.054599+00:00",
+      "finished_utc": "2026-12-24T09:30:28.087336+00:00",
+      "target_orders_per_second": 2.5,
+      "window_seconds": 120,
+      "scheduled": 300,
+      "issue_seconds": 90,
+      "created": 300,
+      "created_in_window": 300,
+      "accepted_by_client_in_window": 300,
+      "last_accept_response": 90.07799999999406,
+      "paid": 300,
+      "ready": 300,
+      "assigned": 300,
+      "delivered": 300,
+      "delivered_in_window": 300,
+      "outstanding_at_window_end": 0,
+      "delivered_per_second_in_window": 2.5,
+      "drain_seconds": 0.0,
+      "create_latency_seconds": {
+        "p50": 0.047,
+        "p95": 0.094,
+        "p99": 0.235
+      },
+      "launch_lag_seconds": {
+        "p50": 0.003,
+        "p95": 0.015,
+        "p99": 0.031
+      },
+      "lifecycle_seconds": {
+        "p50": 0.694,
+        "p95": 1.078,
+        "p99": 1.794
+      },
+      "unexpected_errors": 0,
+      "audit": {
+        "capacity_violations": 0,
+        "duplicate_assignments": 0,
+        "expired_offers": 0,
+        "rejected_offers": 0,
+        "mean_dispatch_seconds": 0.21518583,
+        "mean_assignment_seconds": 0.36446898,
+        "queue_processing_failures": 0
+      },
+      "passed": true
+    },
+    "database": {
+      "created": 300,
+      "assigned": 300,
+      "riders": 34,
+      "delivered": 300,
+      "failures": 0,
+      "backlog": 0
+    }
+  },
+  {
+    "trial": 4,
+    "peak": {
+      "stage": "peak",
+      "started_utc": "2026-12-24T09:31:16.654898+00:00",
+      "finished_utc": "2026-12-24T09:33:16.719074+00:00",
+      "target_orders_per_second": 2.5,
+      "window_seconds": 120,
+      "scheduled": 300,
+      "issue_seconds": 90,
+      "created": 300,
+      "created_in_window": 300,
+      "accepted_by_client_in_window": 300,
+      "last_accept_response": 90.11000000000058,
+      "paid": 300,
+      "ready": 300,
+      "assigned": 300,
+      "delivered": 300,
+      "delivered_in_window": 300,
+      "outstanding_at_window_end": 0,
+      "delivered_per_second_in_window": 2.5,
+      "drain_seconds": 0.0,
+      "create_latency_seconds": {
+        "p50": 0.031,
+        "p95": 0.063,
+        "p99": 0.156
+      },
+      "launch_lag_seconds": {
+        "p50": 0.0,
+        "p95": 0.016,
+        "p99": 0.035
+      },
+      "lifecycle_seconds": {
+        "p50": 0.588,
+        "p95": 0.869,
+        "p99": 1.106
+      },
+      "unexpected_errors": 0,
+      "audit": {
+        "capacity_violations": 0,
+        "duplicate_assignments": 0,
+        "expired_offers": 0,
+        "rejected_offers": 0,
+        "mean_dispatch_seconds": 0.19188844666666666,
+        "mean_assignment_seconds": 0.3282340733333333,
+        "queue_processing_failures": 0
+      },
+      "passed": true
+    },
+    "database": {
+      "created": 300,
+      "assigned": 300,
+      "riders": 28,
+      "delivered": 300,
+      "failures": 0,
+      "backlog": 0
+    }
+  },
+  {
+    "trial": 5,
+    "peak": {
+      "stage": "peak",
+      "started_utc": "2026-12-24T09:34:10.670712+00:00",
+      "finished_utc": "2026-12-24T09:36:10.742827+00:00",
+      "target_orders_per_second": 2.5,
+      "window_seconds": 120,
+      "scheduled": 300,
+      "issue_seconds": 90,
+      "created": 300,
+      "created_in_window": 300,
+      "accepted_by_client_in_window": 300,
+      "last_accept_response": 90.1559999999954,
+      "paid": 300,
+      "ready": 300,
+      "assigned": 300,
+      "delivered": 300,
+      "delivered_in_window": 300,
+      "outstanding_at_window_end": 0,
+      "delivered_per_second_in_window": 2.5,
+      "drain_seconds": 0.0,
+      "create_latency_seconds": {
+        "p50": 0.047,
+        "p95": 0.141,
+        "p99": 0.219
+      },
+      "launch_lag_seconds": {
+        "p50": 0.003,
+        "p95": 0.025,
+        "p99": 0.037
+      },
+      "lifecycle_seconds": {
+        "p50": 0.794,
+        "p95": 1.347,
+        "p99": 1.675
+      },
+      "unexpected_errors": 0,
+      "audit": {
+        "capacity_violations": 0,
+        "duplicate_assignments": 0,
+        "expired_offers": 0,
+        "rejected_offers": 0,
+        "mean_dispatch_seconds": 0.23162561333333334,
+        "mean_assignment_seconds": 0.38694338,
+        "queue_processing_failures": 0
+      },
+      "passed": true
+    },
+    "database": {
+      "created": 300,
+      "assigned": 300,
+      "riders": 35,
+      "delivered": 300,
+      "failures": 0,
+      "backlog": 0
+    }
+  }
+]

@@ -223,6 +223,23 @@ class PlatformTest {
                 actual.add(UUID.fromString(order.path("id").asText()));
         }
         assertThat(actual).containsExactlyElementsOf(expected);
+        long initial=db.sql("insert into dispatch_attempts(order_id,reason) values(?,'EXPIRED') returning id")
+            .param(expected.getFirst()).query(Long.class).single();
+        long boundary=db.sql("insert into dispatch_attempts(order_id,reason) values(?,'EXPIRED') returning id")
+            .param(expected.getFirst()).query(Long.class).single();
+        db.sql("insert into dispatch_attempts(order_id,reason) values(?,'EXPIRED')").param(expected.getFirst()).update();
+        var attempts=http.exchange("/api/admin/attempts?before="+boundary,HttpMethod.GET,
+            new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class);
+        assertThat(attempts.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(attempts.getBody().valueStream().map(row->row.path("id").asLong()).toList())
+            .contains(initial).allMatch(value->value<boundary);
+        var actor=new live.tomato.common.Actor(customer,"CUSTOMER");
+        var anchor=(UUID)orders.list(actor,0,"").getLast().get("id");
+        fixtureReady(shop,customer);
+        db.sql("update orders set created_at=now()+interval '2 minutes' where restaurant_id=? and status='READY'").param(shop).update();
+        assertThat(orders.list(actor,0,"",anchor)).extracting(row->row.get("id")).containsExactly(expected.getLast());
+        var stranger=new live.tomato.common.Actor(fixtureAccount("CUSTOMER"),"CUSTOMER");
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->orders.list(stranger,0,"",anchor)).hasMessageContaining("404");
     }
 
     @Test void paidOrderDispatchAndConcurrentAcceptance() throws Exception {
@@ -796,7 +813,22 @@ class PlatformTest {
             }
             assertThat(found).as(header).isTrue();
         });
-        assertThat(paths.path("/api/orders/{id}/track").at("/get/responses/200/content").has("text/event-stream")).isTrue();
+        var stream=paths.path("/api/orders/{id}/track").at("/get/responses/200/content").path("text/event-stream");
+        assertThat(stream.at("/schema/oneOf/0/$ref").asText()).isEqualTo("#/components/schemas/Snapshot");
+        assertThat(stream.at("/schema/oneOf/1/properties/retry_seconds/type").asText()).isEqualTo("integer");
+        var state=paths.path("/api/riders/{id}/availability").at("/get/responses/200/content").path("*/*");
+        if(state.isMissingNode()) state=paths.path("/api/riders/{id}/availability").at("/get/responses/200/content").path("application/json");
+        assertThat(state.at("/schema/$ref").asText()).isEqualTo("#/components/schemas/RiderState");
+        var fields=document.at("/components/schemas/RiderState/properties");
+        assertThat(fields.size()).isEqualTo(6);
+        for(String name:List.of("available","online")) assertThat(fields.path(name).path("type").asText()).isEqualTo("boolean");
+        for(String name:List.of("capacity","active","remaining","completed_deliveries"))
+            assertThat(fields.path(name).path("type").asText()).isEqualTo("integer");
+        assertThat(document.at("/components/schemas/Snapshot/properties").size()).isEqualTo(8);
+        assertThat(document.at("/components/schemas/Snapshot/required").size()).isEqualTo(8);
+        for(String field:List.of("rider_id","rider_location","rider_online","eta_minutes"))
+            assertThat(document.at("/components/schemas/Snapshot/properties/"+field+"/anyOf/1/type").asText()).isEqualTo("null");
+        assertThat(stream.at("/schema/oneOf/1/required/0").asText()).isEqualTo("retry_seconds");
     }
 
     HttpHeaders adminHeaders() {
@@ -872,6 +904,7 @@ class PlatformTest {
             db.sql("select count(*) from dispatch_attempts where order_id=? and reason='NO_ELIGIBLE_RIDER'").param(id).query(Integer.class).single()>0);
         db.sql("delete from outbox where order_id=?").param(id).update();
         queue.archiveFailure(id.toString());
+        dispatch.expireDispatchWindows();
         assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(id).query(Integer.class).single()).isZero();
         assertThat(db.sql("select count(*) from dispatch_recoveries where order_id=?").param(id).query(Integer.class).single()).isOne();
         assertThat(dispatch.pending(previous)).isEmpty();
@@ -909,6 +942,11 @@ class PlatformTest {
                 .containsEntry("status","CANCELLED").containsEntry("payment_status","SUCCEEDED");
             assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isZero();
             assertThat(db.sql("select count(*) from assignments where order_id=?").param(id).query(Integer.class).single()).isZero();
+            for(var viewer:List.of(new live.tomato.common.Actor(customer,"CUSTOMER"),new live.tomato.common.Actor(shop,"RESTAURANT")))
+                assertThat(orders.details(viewer,id).get("history").toString())
+                    .contains("Closed by operations").doesNotContain("Operator confirmed abandonment");
+            assertThat(db.sql("select reason from fulfilment_closures where order_id=?").param(id).query(String.class).single())
+                .isEqualTo("Operator confirmed abandonment");
             assertThat(db.sql("select previous_status from fulfilment_closures where order_id=?").param(id).query(String.class).single()).isEqualTo(stage);
         }
     }
@@ -1165,5 +1203,96 @@ class PlatformTest {
             select ?,id,?,'Test',latitude,longitude,latitude,longitude,100,5,0,105,'READY' from restaurants where id=?
             """).params(order,customer,shop).update();
         return order;
+    }
+
+    @Test void overdueClaimCanBeClosedBeforeLateDelivery(@Autowired live.tomato.dispatch.DispatchQueue queue) {
+        var headers=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',-61,40,true)").param(shop).update();
+        UUID id=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("insert into payments(order_id,status) values(?,'SUCCEEDED')").param(id).update();
+        db.sql("insert into outbox(order_id,due,claim_id) values(?,now()+interval '1 minute',gen_random_uuid())").param(id).update();
+        db.sql("update orders set updated_at=now()-interval '20 minutes' where id=?").param(id).update();
+        dispatch.expireDispatchWindows();
+        var body=Map.of("expected_status","READY","responsible_id",shop,"reason","Internal incident");
+        assertThat(http.postForEntity("/api/admin/orders/"+id+"/close",new HttpEntity<>(body,headers),String.class)
+            .getStatusCode()).isEqualTo(HttpStatus.OK);
+        fixtureRider(true,-61);
+        queue.receive(id.toString());
+        queue.archiveFailure(id.toString());
+        assertThat(db.sql("select count(*) from offers where order_id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from failed_dispatch_jobs where order_id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from notifications where order_id=? and kind='DISPATCH_FAILURE'")
+            .param(id).query(Integer.class).single()).isOne();
+    }
+
+    @Test void paidCancellationsAreReconciledOnceInEitherOrder() throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"),customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Shop',-60,40,true)").param(shop).update();
+        for(boolean late:List.of(true,false)) {
+            UUID order=fixtureReady(shop,customer);
+            db.sql("update orders set status='PLACED' where id=?").param(order).update();
+            db.sql("insert into payments(order_id,status) values(?,'PENDING')").param(order).update();
+            String event="""
+                {"id":"%s","type":"payment.succeeded","data":{"order_id":"%s","amount":105}}
+                """.formatted(UUID.randomUUID(),order);
+            if(!late) payments.receive(signature(event),event.getBytes());
+            orders.change(new live.tomato.common.Actor(customer,"CUSTOMER"),order,
+                new live.tomato.order.OrderService.Change("CANCELLED","Changed mind"));
+            payments.receive(signature(event),event.getBytes());
+            payments.receive(signature(event),event.getBytes());
+            assertThat(db.sql("select total from payment_reviews where order_id=?").param(order).query(Long.class).list())
+                .containsExactly(105L);
+        }
+    }
+
+    @Test void retirementIsExplicitScopedAndRejectsLiveAccounts() {
+        UUID run=UUID.randomUUID();
+        var customer=auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER,run);
+        var shop=auth.createEvaluationSession(live.tomato.auth.Account.Role.RESTAURANT,run);
+        var other=auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER);
+        db.sql("insert into restaurants values(?,'Shop',-59,40,true)").param(shop.id()).update();
+        UUID id=fixtureReady(shop.id(),customer.id());
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->db.sql("select retire_evaluation(?)")
+            .param(run).query(Integer.class).single()).hasStackTraceContaining("Evaluation is active");
+        db.sql("update accounts set created_at=now()-interval '49 hours' where evaluation_run=?").param(run).update();
+        db.sql("update sessions set expires_at=now()-interval '1 hour' where account_id in (?,?)")
+            .params(customer.id(),shop.id()).update();
+        assertThat(db.sql("select retire_evaluation(?)").param(run).query(Integer.class).single()).isEqualTo(2);
+        assertThat(db.sql("select retire_evaluation(?)").param(run).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from orders where id=?").param(id).query(Integer.class).single()).isZero();
+        assertThat(db.sql("select count(*) from sessions where account_id=?").param(other.id()).query(Integer.class).single()).isOne();
+    }
+
+    @Test void revokedStreamsCloseBeforeAnotherPaymentFrame() throws Exception {
+        var admin=adminHeaders();
+        UUID shop=fixtureAccount("RESTAURANT");
+        db.sql("insert into restaurants values(?,'Shop',-58,40,true)").param(shop).update();
+        for(String action:List.of("logout","disable","refresh")) {
+            var customer=auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER);
+            UUID id=fixtureReady(shop,customer.id());
+            db.sql("insert into payments(order_id,status) values(?,'PENDING')").param(id).update();
+            var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create(http.getRootUri()+"/api/orders/"+id+"/track"))
+                .header("Authorization","Bearer "+customer.token()).build();
+            try(var client=java.net.http.HttpClient.newHttpClient();
+                var stream=client.send(request,java.net.http.HttpResponse.BodyHandlers.ofInputStream()).body();
+                var reader=new java.io.BufferedReader(new java.io.InputStreamReader(stream))) {
+                assertThat(reader.readLine()).isEqualTo("event: snapshot");
+                assertThat(reader.readLine()).contains("PENDING");
+                assertThat(reader.readLine()).isEmpty();
+                if(action.equals("logout")) {
+                    var headers=new HttpHeaders();
+                    headers.setBearerAuth(customer.token());
+                    assertThat(http.postForEntity("/api/auth/logout",new HttpEntity<>(headers),String.class).getStatusCode())
+                        .isEqualTo(HttpStatus.OK);
+                } else if(action.equals("disable")) {
+                    assertThat(http.exchange("/api/admin/users/"+customer.id()+"/enabled",HttpMethod.PUT,
+                        new HttpEntity<>(Map.of("enabled",false),admin),String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+                } else auth.refresh(customer.refresh_token());
+                db.sql("update payments set status='SUCCEEDED' where order_id=?").param(id).update();
+                var next=java.util.concurrent.CompletableFuture.supplyAsync(()->reader.lines().findFirst());
+                assertThat(next.get(8,TimeUnit.SECONDS)).as(action).isEmpty();
+            }
+        }
     }
 }

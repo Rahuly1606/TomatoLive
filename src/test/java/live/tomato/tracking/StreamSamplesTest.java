@@ -17,7 +17,7 @@ class StreamSamplesTest {
     private final TrackingService.Snapshot snapshot=new TrackingService.Snapshot(order,"READY",null,null,null,null,null,null);
 
     @Test void overlappingReadersShareUntilExpiryOrLastDisconnect() throws Exception {
-        when(tracking.snapshot(owner,order)).thenReturn(snapshot);
+        when(tracking.periodicSnapshot(owner,order)).thenReturn(snapshot);
         try(var first=samples.subscribe(owner,order)) {
             try(var second=samples.subscribe(owner,order); var workers=Executors.newVirtualThreadPerTaskExecutor()) {
                 var one=workers.submit(first::read);
@@ -27,27 +27,27 @@ class StreamSamplesTest {
             }
             nanos.set(999_999_999L);
             first.read();
-            verify(tracking).snapshot(owner,order);
+            verify(tracking).periodicSnapshot(owner,order);
             nanos.incrementAndGet();
             first.read();
-            verify(tracking,times(2)).snapshot(owner,order);
+            verify(tracking,times(2)).periodicSnapshot(owner,order);
         }
         try(var reconnect=samples.subscribe(owner,order)) { reconnect.read(); }
-        verify(tracking,times(3)).snapshot(owner,order);
+        verify(tracking,times(3)).periodicSnapshot(owner,order);
     }
 
     @Test void neverSharesAcrossAccountsOrOrdersAndRetriesFailedReads() throws Exception {
         var other=new Actor(UUID.randomUUID(),"CUSTOMER");
         var different=UUID.randomUUID();
-        when(tracking.snapshot(owner,order)).thenThrow(new IllegalStateException()).thenReturn(snapshot);
-        when(tracking.snapshot(other,order)).thenThrow(new SecurityException());
+        when(tracking.periodicSnapshot(owner,order)).thenThrow(new IllegalStateException()).thenReturn(snapshot);
+        when(tracking.periodicSnapshot(other,order)).thenThrow(new SecurityException());
         try(var a=samples.subscribe(owner,order); var b=samples.subscribe(other,order);
             var c=samples.subscribe(owner,different)) {
             assertThatThrownBy(a::read).isInstanceOf(IllegalStateException.class);
             assertThat(a.read()).isSameAs(snapshot);
             assertThatThrownBy(b::read).isInstanceOf(SecurityException.class);
             c.read();
-            verify(tracking).snapshot(owner,different);
+            verify(tracking).periodicSnapshot(owner,different);
         }
     }
 }

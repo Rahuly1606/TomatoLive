@@ -26,7 +26,8 @@ class RiderController {
             order by a.route_id,a.drop_sequence
             """).param(id).query().listOfRows();
     }
-    @GetMapping("/availability") Map<String,Object> availability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
+    record RiderState(boolean available,int capacity,int active,int remaining,long completed_deliveries,boolean online) {}
+    @GetMapping("/availability") RiderState availability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id) {
         check(jwt,id);
         var state=new LinkedHashMap<>(db.sql("""
             select available,capacity,active,capacity-active as remaining,
@@ -34,8 +35,9 @@ class RiderController {
             from riders r where id=?
             """).param(id).query().listOfRows().stream().findFirst()
             .orElse(Map.of("available",false,"capacity",0,"active",0,"remaining",0,"completed_deliveries",0L)));
-        state.put("online",Boolean.TRUE.equals(state.get("available")) && locations.latest(id).isPresent());
-        return state;
+        boolean available=(boolean)state.get("available");
+        return new RiderState(available,(int)state.get("capacity"),(int)state.get("active"),
+            (int)state.get("remaining"),(long)state.get("completed_deliveries"),available && locations.latest(id).isPresent());
     }
     @PutMapping("/availability") void available(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Availability body) {
         check(jwt,id);

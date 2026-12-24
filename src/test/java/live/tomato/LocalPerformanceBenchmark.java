@@ -89,12 +89,17 @@ class LocalPerformanceBenchmark {
         db.sql("create extension if not exists pg_stat_statements").update();
         var folder=Files.createDirectories(Path.of("target","measurements"));
         var root=Path.of("simulator").toAbsolutePath();
-        var streams=new ProcessBuilder("node",root.resolve("streams.mjs").toString(),"1000");
+        var streams=new ProcessBuilder("node",root.resolve("streams.mjs").toString(),"1000","--distinct");
         streams.environment().put("TOMATO_STREAM_PORT",String.valueOf(port));
         run(streams,folder,"streams");
-        System.out.println("BENCH snapshot_queries="+db.sql("""
-            select coalesce(sum(calls),0) from pg_stat_statements where query like 'select o.status,o.pickup_lat,%'
-            """).query(Long.class).single());
+        var reads=db.sql("""
+            select coalesce(sum(calls) filter(where query like 'select o.id,o.customer_id,o.status,o.pickup_lat,%'),0)::bigint snapshots,
+                   coalesce(sum(calls) filter(where query like 'select s.id,s.account_id from sessions%'),0)::bigint sessions
+            from pg_stat_statements
+            """).query().singleRow();
+        System.out.println("BENCH tracking_queries="+reads);
+        assertThat((long)reads.get("snapshots")).isGreaterThan(1000L);
+        assertThat((long)reads.get("sessions")).isPositive();
 
         var paced=new ProcessBuilder("python","-B",root.resolve("run.py").toString(),"--url","http://127.0.0.1:"+port,
             "--keep-alive","--riders","20","--restaurants","4","--customers","20","--daily-target","17280",
@@ -113,6 +118,10 @@ class LocalPerformanceBenchmark {
             assertThat(process.exitValue()).as(label).isZero();
         } finally { if(process.isAlive()) process.destroyForcibly(); }
     }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="dense.only",matches="true")
+    void denseOnly() { denseDispatch(); }
 
     private void denseDispatch() {
         UUID shop=UUID.randomUUID(),customer=UUID.randomUUID();
@@ -167,6 +176,23 @@ class LocalPerformanceBenchmark {
         }
         assertThat(db.sql("select count(*) from offers f join orders o on o.id=f.order_id where o.restaurant_id=? and f.status='PENDING'")
             .param(shop).query(Integer.class).single()).isEqualTo(120);
+        // Force the exhaustive path. Earlier orders already have pending offers.
+        db.sql("update riders set available=false where id in (select id from accounts where name='Fixture')").update();
+        long[] offline=new long[30];
+        for(int i=0;i<offline.length;i++) {
+            UUID order=UUID.randomUUID();
+            db.sql("""
+                insert into orders(id,restaurant_id,customer_id,address,latitude,longitude,pickup_lat,pickup_lng,subtotal,tax,delivery,total,status)
+                values(?,?,?,'Fixture',45,40,45,40,100,5,0,105,'READY')
+                """).params(order,shop,customer).update();
+            long start=System.nanoTime();
+            dispatch.search(order);
+            offline[i]=System.nanoTime()-start;
+            assertThat(db.sql("select reason from dispatch_attempts where order_id=? order by id limit 1")
+                .param(order).query(String.class).single()).isEqualTo("NO_ELIGIBLE_RIDER");
+        }
+        Arrays.sort(offline);
+        System.out.printf(Locale.ROOT,"BENCH unavailable_ms p50=%.3f p95=%.3f%n",offline[14]/1e6,offline[28]/1e6);
         Arrays.sort(search);
         Arrays.sort(list);
         System.out.printf(Locale.ROOT,"BENCH dispatch_ms p50=%.3f p95=%.3f list_ms p50=%.3f p95=%.3f%n",

@@ -31,6 +31,7 @@ class ApiRequests extends OncePerRequestFilter {
             throws IOException,ServletException {
         String id=UUID.randomUUID().toString();
         response.setHeader("X-Request-ID",id);
+        long start=System.nanoTime();
         try(var context=MDC.putCloseable("request_id",id)) {
             try {
                 chain.doFilter(request,response);
@@ -54,11 +55,41 @@ class ApiRequests extends OncePerRequestFilter {
                 json.writeValue(response.getOutputStream(),ErrorBody.of(status,temporary?
                     "Request service temporarily unavailable":"Request could not be completed",request));
             } finally {
+                if(request.isAsyncStarted()) {
+                    try {
+                        request.getAsyncContext().addListener(new Completion(id,start,response));
+                    } catch(IllegalStateException completed) {
+                        finish(id,start,response,"completed");
+                    }
+                }
                 LOG.atInfo().addKeyValue("method",request.getMethod())
                     .addKeyValue("route",request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE))
                     .addKeyValue("status",response.getStatus()).addKeyValue("async",request.isAsyncStarted())
                     .log("HTTP request");
             }
         }
+    }
+
+    private static void finish(String id,long start,HttpServletResponse response,String outcome) {
+        LOG.atInfo().addKeyValue("request_id",id).addKeyValue("status",response.getStatus())
+            .addKeyValue("elapsed_ms",(System.nanoTime()-start)/1_000_000)
+            .addKeyValue("outcome",outcome).log("Async HTTP completion");
+    }
+
+    private static final class Completion implements AsyncListener {
+        private final String id;
+        private final long start;
+        private final HttpServletResponse response;
+        private volatile String outcome="completed";
+
+        Completion(String id,long start,HttpServletResponse response) {
+            this.id=id;
+            this.start=start;
+            this.response=response;
+        }
+        public void onError(AsyncEvent event) { outcome="error"; }
+        public void onTimeout(AsyncEvent event) { outcome="timeout"; }
+        public void onStartAsync(AsyncEvent event) { event.getAsyncContext().addListener(this); }
+        public void onComplete(AsyncEvent event) { finish(id,start,response,outcome); }
     }
 }

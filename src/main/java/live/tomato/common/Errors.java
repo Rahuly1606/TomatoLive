@@ -21,6 +21,8 @@ public class Errors {
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ErrorBody> domain(ResponseStatusException e,HttpServletRequest r) {
         HttpStatus status=HttpStatus.valueOf(e.getStatusCode().value());
+        if(status==HttpStatus.SERVICE_UNAVAILABLE)
+            return ResponseEntity.status(status).header("Retry-After","3").body(ErrorBody.of(status,e.getReason(),r));
         return result(status,e.getReason()==null?status.getReasonPhrase():e.getReason(),r);
     }
     @ExceptionHandler({MethodArgumentNotValidException.class,HttpMessageNotReadableException.class,

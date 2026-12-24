@@ -49,7 +49,7 @@ class DispatchRecoveryController {
         db.sql("delete from failed_dispatch_jobs where order_id=?").param(id).update();
         db.sql("delete from outbox where order_id=?").param(id).update();
         db.sql("update orders set status='CANCELLED',updated_at=clock_timestamp() where id=?").param(id).update();
-        db.sql("insert into order_history(order_id,status,reason) values(?,'CANCELLED',?)").params(id,request.reason()).update();
+        db.sql("insert into order_history(order_id,status,reason) values(?,'CANCELLED','Closed by operations')").param(id).update();
         db.sql("""
             insert into notifications(user_id,order_id,kind)
             select customer_id,id,'CANCELLED' from orders where id=?

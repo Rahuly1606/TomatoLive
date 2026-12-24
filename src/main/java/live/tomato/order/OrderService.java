@@ -134,6 +134,9 @@ public class OrderService {
         return result;
     }
     public List<Map<String,Object>> list(Actor a,int page,String status) {
+        return list(a,page,status,null);
+    }
+    public List<Map<String,Object>> list(Actor a,int page,String status,UUID after) {
         // Each authenticated account has one role. Avoid a cross-table OR and an
         // assignment join on every page for customers, restaurants and admins.
         String scope=switch(a.role()) {
@@ -148,6 +151,17 @@ public class OrderService {
             case "ACTIVE" -> " and o.status not in ('CANCELLED','DELIVERED')";
             default -> " and o.status=:status";
         };
+        if(after!=null) {
+            if(page!=0) throw new ResponseStatusException(BAD_REQUEST,"Use page or after");
+            // Authorize the anchor independently of its current status.
+            var cursor=db.sql("select o.created_at from orders o "+scope+" and o.id=:id")
+                .param("actor",a.id()).param("id",after).query(java.time.OffsetDateTime.class).optional()
+                .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
+            String seek=" and (o.created_at<:at or (o.created_at=:at and o.id>:after))";
+            return db.sql("select o.id,o.status,o.total,o.created_at from orders o "+scope+filter+seek+
+                " order by o.created_at desc,o.id limit 100").param("actor",a.id()).param("status",status)
+                .param("at",cursor).param("after",after).query().listOfRows();
+        }
         return db.sql("select o.id,o.status,o.total,o.created_at from orders o "+scope+filter+
             " order by o.created_at desc,o.id limit 100 offset :offset")
             .param("actor",a.id()).param("status",status).param("offset",Math.max(0L,page)*100).query().listOfRows();

@@ -21,8 +21,9 @@ class OrderController {
         if(actor.role().equals("CUSTOMER")) view.put("eta_minutes",tracking.etaForDetails(view));
         return view;
     }
-    @GetMapping List<Map<String,Object>> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="") String status) {
-        return orders.list(Actor.from(jwt),page,status);
+    @GetMapping List<Map<String,Object>> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="") String status,
+            @RequestParam(required=false) UUID after) {
+        return orders.list(Actor.from(jwt),page,status,after);
     }
     @PostMapping("/{id}/status") void status(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody OrderService.Change change) {
         orders.change(Actor.from(jwt),id,change);

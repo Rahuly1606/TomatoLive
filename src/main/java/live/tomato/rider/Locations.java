@@ -103,7 +103,7 @@ public class Locations {
     public Ranked ranked(double lat,double lng) {
         return ranked(lat,lng,0);
     }
-    private Ranked ranked(double lat,double lng,int limit) {
+    public Ranked ranked(double lat,double lng,int limit) {
         List<?> columns=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm),Integer.toString(limit));
         if(columns==null || columns.isEmpty()) return new Ranked("","",false);
         return new Ranked(columns.get(0).toString(),columns.get(1).toString(),"1".equals(columns.get(2)));

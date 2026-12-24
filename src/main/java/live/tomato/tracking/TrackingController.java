@@ -18,7 +18,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 @RestController
 class TrackingController {
     final TrackingService tracking;
-    final JdbcClient db;
+    private final StreamBatch<UUID,UUID> sessions;
     final ObjectMapper json;
     final Semaphore slots=new Semaphore(2000);
     private final StreamSamples samples;
@@ -26,7 +26,16 @@ class TrackingController {
     TrackingController(TrackingService tracking, JdbcClient db, ObjectMapper json) {
         this.tracking = tracking;
         this.samples = new StreamSamples(tracking,System::nanoTime);
-        this.db = db;
+        this.sessions=new StreamBatch<>(ids->{
+            var owners=new HashMap<UUID,UUID>();
+            db.sql("""
+                select s.id,s.account_id from sessions s join accounts a on a.id=s.account_id
+                where s.id in (:ids) and a.enabled and a.role='CUSTOMER' and s.expires_at>statement_timestamp()
+                  and (a.evaluation_run is null or a.created_at+interval '48 hours'>statement_timestamp())
+                """).param("ids",ids).query().listOfRows()
+                .forEach(row->owners.put((UUID)row.get("id"),(UUID)row.get("account_id")));
+            return owners;
+        });
         this.json = json;
     }
 
@@ -55,9 +64,10 @@ class TrackingController {
             try(var sample=samples.subscribe(actor,id)) {
                 TrackingService.Snapshot previous=null;
                 for(int tick=0;tick<60 && java.time.Instant.now().isBefore(jwt.getExpiresAt());tick++) {
-                    if(tick%5==0 && !db.sql("select exists(select 1 from sessions s join accounts a on a.id=s.account_id where s.id=? and a.enabled and s.expires_at>now())")
-                        .param(UUID.fromString(jwt.getClaimAsString("sid"))).query(Boolean.class).single()) return;
                     var current=tick==0?first:sample.read();
+                    // Validate after potentially slow reads and before emitting this tick.
+                    if(!actor.id().equals(sessions.read(UUID.fromString(jwt.getClaimAsString("sid"))))
+                            || !java.time.Instant.now().isBefore(jwt.getExpiresAt())) return;
                     for(String type:changes(previous,current)) event(response,out,type,current);
                     if(current.status().equals("DELIVERED")) { event(response,out,"delivery_completed",current); return; }
                     if(current.status().equals("CANCELLED")) return;

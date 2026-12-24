@@ -1,6 +1,8 @@
 package live.tomato.config;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.media.*;
+import java.util.List;
 import io.swagger.v3.oas.models.security.*;
 import org.springframework.context.annotation.*;
 
@@ -23,6 +25,19 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
                 .in(SecurityScheme.In.HEADER).name("X-Signature"));
             io.swagger.v3.core.converter.ModelConverters.getInstance()
                 .read(live.tomato.common.Errors.ErrorBody.class).forEach(components::addSchemas);
+            var snapshots=io.swagger.v3.core.converter.ModelConverters.getInstance(true)
+                .read(live.tomato.tracking.TrackingService.Snapshot.class);
+            Schema<?> snapshot=snapshots.get("Snapshot");
+            snapshot.setRequired(new java.util.ArrayList<>(snapshot.getProperties().keySet()));
+            for(String field:List.of("rider_id","rider_location","rider_online","eta_minutes")) {
+                var nullable=new ComposedSchema();
+                nullable.addAnyOfItem((Schema<?>)snapshot.getProperties().get(field));
+                nullable.addAnyOfItem(new JsonSchema().types(java.util.Set.of("null")));
+                snapshot.addProperty(field,nullable);
+            }
+            snapshots.forEach((name,schema)->components.getSchemas().putIfAbsent(name,schema));
+            Schema<?> state=components.getSchemas().get("RiderState");
+            state.setRequired(new java.util.ArrayList<>(state.getProperties().keySet()));
             spec.getPaths().forEach((path,item)->{
                 if(!path.startsWith("/api/")) return;
                 for(var op:item.readOperations()) {
@@ -30,8 +45,17 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
                         op.setSecurity(java.util.List.of());
                     if(path.equals("/api/payments/webhook"))
                         op.setSecurity(java.util.List.of(new SecurityRequirement().addList("webhookSignature")));
-                    if(path.endsWith("/track"))
-                        op.setDescription("SSE snapshot followed by sampled changes (order_status, rider_assigned, rider_location, eta_updated, snapshot) and delivery_completed. At capacity retry_later replaces the initial snapshot. Reconnect after closure.");
+                    if(path.endsWith("/track")) {
+                        var frame=new Schema<>().$ref("#/components/schemas/Snapshot");
+                        var retry=new ObjectSchema().addProperty("retry_seconds",new IntegerSchema().example(5));
+                        retry.addRequiredItem("retry_seconds");
+                        var schema=new ComposedSchema();
+                        schema.addOneOfItem(frame);
+                        schema.addOneOfItem(retry);
+                        op.getResponses().get("200").setContent(new io.swagger.v3.oas.models.media.Content()
+                            .addMediaType("text/event-stream",new io.swagger.v3.oas.models.media.MediaType().schema(schema)));
+                        op.setDescription("SSE snapshot followed by sampled changes (order_status, rider_assigned, rider_location, eta_updated, snapshot) and delivery_completed. At capacity retry_later replaces the initial snapshot. Reconnect after closure. Schema describes the JSON data of each event.");
+                    }
                     for(int code:new int[]{400,401,403,404,405,409,413,415,429,500,503}) {
                         if((code==401 || code==403) && op.getSecurity()!=null && op.getSecurity().isEmpty()
                                 && !path.startsWith("/api/auth/")) continue;

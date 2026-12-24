@@ -28,19 +28,24 @@ class RecoveryTest {
     @Container static PostgreSQLContainer<?> pg=new PostgreSQLContainer<>(TestServices.POSTGRES);
     @Container static GenericContainer<?> redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
     @Container static RabbitMQContainer rabbit=new RabbitMQContainer(TestServices.RABBIT);
+    @Container static PostgreSQLContainer<?> replacement=new PostgreSQLContainer<>(TestServices.POSTGRES).withDatabaseName("restored");
+    @Container static GenericContainer<?> cleanCache=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+    @Container static RabbitMQContainer cleanBroker=new RabbitMQContainer(TestServices.RABBIT);
     final String secret=TestServices.secret();
 
-    private ConfigurableApplicationContext start(String database,int cache) {
+    private ConfigurableApplicationContext start(boolean restore) {
+        var database=restore?replacement:pg;
         var app=new SpringApplication(TomatoApplication.class);
         app.setAdditionalProfiles("production");
         app.addInitializers(context->context.getEnvironment().getPropertySources().addFirst(
             new MapPropertySource("disposable",Map.ofEntries(
                 Map.entry("server.port","0"),Map.entry("server.address","127.0.0.1"),
-                Map.entry("spring.datasource.url",database),Map.entry("spring.datasource.username",pg.getUsername()),
-                Map.entry("spring.datasource.password",pg.getPassword()),Map.entry("spring.datasource.hikari.maximum-pool-size",10),
+                Map.entry("spring.flyway.target",restore?"latest":"10"),
+                Map.entry("spring.datasource.url",database.getJdbcUrl()),Map.entry("spring.datasource.username",database.getUsername()),
+                Map.entry("spring.datasource.password",database.getPassword()),Map.entry("spring.datasource.hikari.maximum-pool-size",10),
                 Map.entry("spring.datasource.hikari.connection-init-sql","set lock_timeout='500ms'"),
-                Map.entry("spring.data.redis.url",TestServices.redisUrl(redis)+"/"+cache),
-                Map.entry("spring.rabbitmq.addresses",rabbit.getAmqpUrl()),Map.entry("tomato.jwt-secret",secret),
+                Map.entry("spring.data.redis.url",TestServices.redisUrl(restore?cleanCache:redis)),
+                Map.entry("spring.rabbitmq.addresses",(restore?cleanBroker:rabbit).getAmqpUrl()),Map.entry("tomato.jwt-secret",secret),
                 Map.entry("tomato.webhook-secret",secret),Map.entry("tomato.bootstrap-admin",false),
                 Map.entry("GROQ_API_KEY",""),Map.entry("OPENAI_API_KEY","")))));
         return app.run();
@@ -51,7 +56,7 @@ class RecoveryTest {
         var cart=new OrderService.Create(shop,new Place("Test",40.0,40.0),List.of(new OrderService.Line(item,1)));
         AuthService.Tokens customer;
         UUID pending,active,failed,waiting;
-        try(var app=start(pg.getJdbcUrl(),0)) {
+        try(var app=start(false)) {
             customer=app.getBean(AuthService.class).register("restore@example.test","Test",UUID.randomUUID().toString(),Account.Role.CUSTOMER);
             var actor=new Actor(customer.id(),"CUSTOMER");
             var db=app.getBean(JdbcClient.class);
@@ -71,14 +76,18 @@ class RecoveryTest {
             db.sql("update payments set status='SUCCEEDED' where order_id<>?").param(pending).update();
             db.sql("insert into assignments(order_id,rider_id) values(?,?)").params(active,rider).update();
             db.sql("insert into failed_dispatch_jobs(order_id) values(?)").param(failed).update();
-            db.sql("insert into outbox(order_id,due,claim_id) values(?,now()+interval '1 hour',gen_random_uuid())").param(waiting).update();
+            db.sql("insert into outbox(order_id,due,claim_id) values(?,clock_timestamp()+interval '30 seconds',gen_random_uuid())").param(waiting).update();
             app.getBean(Locations.class).update(rider,new Locations.Ping(40.0,40.0,java.time.Instant.now()));
-            assertThat(pg.execInContainer("pg_dump","-U",pg.getUsername(),"-Fc","-f","/tmp/drill.dump",pg.getDatabaseName()).getExitCode()).isZero();
+            assertThat(db.sql("select max(version::int) from flyway_schema_history").query(Integer.class).single()).isEqualTo(10);
+            db.sql("update order_keys set payload=? where order_id=?")
+                .params(app.getBean(tools.jackson.databind.ObjectMapper.class).writeValueAsString(cart),pending).update();
         }
         long start=System.nanoTime();
-        assertThat(pg.execInContainer("createdb","-U",pg.getUsername(),"restored").getExitCode()).isZero();
-        assertThat(pg.execInContainer("pg_restore","--exit-on-error","-U",pg.getUsername(),"-d","restored","/tmp/drill.dump").getExitCode()).isZero();
-        try(var app=start(pg.getJdbcUrl().replace("/"+pg.getDatabaseName(),"/restored"),1);
+        assertThat(pg.execInContainer("pg_dump","-U",pg.getUsername(),"-Fc","-f","/tmp/drill.dump",pg.getDatabaseName()).getExitCode()).isZero();
+        byte[] dump=pg.copyFileFromContainer("/tmp/drill.dump",java.io.InputStream::readAllBytes);
+        replacement.copyFileToContainer(org.testcontainers.images.builder.Transferable.of(dump),"/tmp/drill.dump");
+        assertThat(replacement.execInContainer("pg_restore","--exit-on-error","-U",replacement.getUsername(),"-d","restored","/tmp/drill.dump").getExitCode()).isZero();
+        try(var app=start(true);
             var client=HttpClient.newHttpClient()) {
             var db=app.getBean(JdbcClient.class);
             assertThat(db.sql("select current_database()").query(String.class).single()).isEqualTo("restored");
@@ -89,6 +98,11 @@ class RecoveryTest {
             var paths=app.getBean(tools.jackson.databind.ObjectMapper.class).readTree(docs.body()).path("paths");
             assertThat(paths.has("/api/eval/actors") || paths.has("/api/eval/report")).isFalse();
             assertThat(paths.valueStream().mapToInt(path->path.size()).sum()).isEqualTo(37);
+            var schemas=app.getBean(tools.jackson.databind.ObjectMapper.class).readTree(docs.body()).at("/components/schemas");
+            assertThat(schemas.at("/RiderState/required").size()).isEqualTo(6);
+            assertThat(schemas.at("/Snapshot/required").size()).isEqualTo(8);
+            assertThat(paths.path("/api/orders/{id}/track").at("/get/responses/200/content")
+                .path("text/event-stream").at("/schema/oneOf/0/$ref").asText()).isEqualTo("#/components/schemas/Snapshot");
             assertThat(app.getBean(OrderService.class).create(new Actor(customer.id(),"CUSTOMER"),"pending",cart).id()).isEqualTo(pending);
             assertThat(db.sql("select status from payments where order_id=?").param(pending).query(String.class).single()).isEqualTo("PENDING");
             assertThat(db.sql("select active from riders where id=?").param(rider).query(Integer.class).single()).isOne();
@@ -101,8 +115,11 @@ class RecoveryTest {
             var actor=new Actor(customer.id(),"CUSTOMER");
             assertThat(tracking.snapshot(actor,active).delay()).contains("awaiting pickup");
             assertThat(tracking.snapshot(actor,failed).rider_id()).isNull();
-            db.sql("update outbox set due=now() where order_id=?").param(waiting).update();
-            await().atMost(Duration.ofSeconds(30)).untilAsserted(()->assertThat(app.getBean(DispatchService.class)
+            assertThat(db.sql("select count(*) from orders").query(Integer.class).single()).isEqualTo(4);
+            assertThat(db.sql("select payload from order_keys where order_id=?").param(pending).query(String.class).single())
+                .hasSize(66).doesNotContain("Test");
+            // Allow the crashed relay's real lease to expire on the replacement stack.
+            await().atMost(Duration.ofSeconds(55)).untilAsserted(()->assertThat(app.getBean(DispatchService.class)
                 .pending(rider)).extracting(row->row.get("order_id")).containsExactly(waiting));
             System.out.println("RESTORE seconds="+Duration.ofNanos(System.nanoTime()-start).toSeconds());
             verifyParkingDuringContention(app,db,pending);

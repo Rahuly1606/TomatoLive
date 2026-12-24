@@ -25,11 +25,28 @@ class EvaluationController {
     final AuthService auth;
     final JdbcClient db;
     final Locations locations;
-    EvaluationController(AuthService auth,JdbcClient db,Locations locations) { this.auth=auth;this.db=db;this.locations=locations; }
-    @org.springframework.transaction.annotation.Transactional
+    private final org.springframework.transaction.support.TransactionTemplate transactions;
+    EvaluationController(AuthService auth,JdbcClient db,Locations locations,org.springframework.transaction.PlatformTransactionManager manager) {
+        this.auth=auth;
+        this.db=db;
+        this.locations=locations;
+        transactions=new org.springframework.transaction.support.TransactionTemplate(manager);
+    }
+    private final java.util.concurrent.Semaphore setup=new java.util.concurrent.Semaphore(2);
+
     @PostMapping("/api/eval/actors") public Map<String,Object> create(@Valid @RequestBody Actors input) {
+        if(!setup.tryAcquire()) throw new ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Actor setup busy");
+        try {
+            var riders=new ArrayList<UUID>();
+            var actors=transactions.execute(tx->createAccounts(input,riders));
+            // Release the SQL connection before seeding ephemeral GPS.
+            for(UUID rider:riders) locations.update(rider,new Locations.Ping(input.near.lat+offset(),input.near.lng+offset(),Instant.now()));
+            return actors;
+        } finally { setup.release(); }
+    }
+
+    private Map<String,Object> createAccounts(Actors input,List<UUID> riders) {
         Map<String,Object> result=new LinkedHashMap<>();
-        List<UUID> riders=new ArrayList<>();
         UUID run=UUID.randomUUID();
         for(var role:List.of(Account.Role.RESTAURANT,Account.Role.CUSTOMER,Account.Role.RIDER)) {
             int count=switch(role) { case RESTAURANT->input.restaurants; case CUSTOMER->input.customers; default->input.riders; };
@@ -54,7 +71,6 @@ class EvaluationController {
             }
             result.put(role.name().toLowerCase(Locale.ROOT)+"s",actors);
         }
-        for(UUID rider:riders) locations.update(rider,new Locations.Ping(input.near.lat+offset(),input.near.lng+offset(),Instant.now()));
         return result;
     }
     private double offset() { return ThreadLocalRandom.current().nextDouble(-0.015,0.015); }

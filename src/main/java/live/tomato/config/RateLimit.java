@@ -21,7 +21,10 @@ class RateLimit extends OncePerRequestFilter {
     private static final DefaultRedisScript<Long> COUNT=new DefaultRedisScript<>("""
         local n=redis.call('INCR',KEYS[1])
         if n==1 then redis.call('EXPIRE',KEYS[1],60) end
-        return n
+        if n>tonumber(ARGV[1]) then return 0 end
+        local total=redis.call('INCR',KEYS[2])
+        if total==1 then redis.call('EXPIRE',KEYS[2],60) end
+        return total
         """,Long.class);
     RateLimit(StringRedisTemplate redis,ObjectMapper json) { this.redis=redis; this.json=json; }
     private void retry(HttpServletRequest req,HttpServletResponse res,HttpStatus status,String seconds,String message) throws IOException {
@@ -38,7 +41,8 @@ class RateLimit extends OncePerRequestFilter {
         String group=auth?"auth":eval?"eval":webhook?"webhook":"api";
         Long count;
         try {
-            count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
+            int peer=auth?60:eval?4:webhook?1200:30000;
+            count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr(),"quota:"+group),Integer.toString(peer));
         } catch (org.springframework.dao.DataAccessException unavailable) {
             org.slf4j.LoggerFactory.getLogger(RateLimit.class).atWarn()
                 .addKeyValue("group",group)
@@ -47,7 +51,7 @@ class RateLimit extends OncePerRequestFilter {
             retry(req,res,HttpStatus.SERVICE_UNAVAILABLE,"3","Request service temporarily unavailable");
             return;
         }
-        if(count!=null && count>(auth?60:eval?4:webhook?1200:30000)) {
+        if(count==null || count==0 || count>(auth?600:eval?12:webhook?6000:120000)) {
             retry(req,res,HttpStatus.TOO_MANY_REQUESTS,"60","Request limit reached");
             return;
         }

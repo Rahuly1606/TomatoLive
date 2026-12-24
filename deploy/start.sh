@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(mktemp -d /tmp/tomato.XXXXXXXX)"
 export HOME="$PWD"
 : "${PAYMENT_WEBHOOK_SECRET:?Configure the evaluation webhook secret}"
-export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY=framework
+export SERVER_PORT="${PORT:-10000}" SERVER_FORWARD_HEADERS_STRATEGY="${SERVER_FORWARD_HEADERS_STRATEGY:-none}"
 export DISPATCH_WORKERS="${DISPATCH_WORKERS:-6}"
 if [[ -z "${DATABASE_URL:-}" ]]; then
     # PostgreSQL has 16 connections, including three reserved slots.
