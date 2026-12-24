@@ -58,8 +58,9 @@ jobs:
           GROQ_API_KEY: dummy-disabled
           OPENAI_API_KEY: dummy-disabled
         run: |
+          # Prefer IPv6 in the test JVM only. Maven Central needs the runner default route.
           mvn -B -ntp verify -Dtomato.test.parity=${{ matrix.parity }} \
-            -Djava.net.preferIPv6Addresses=${{ matrix.parity }} \
+            "-DargLine=-Djava.net.preferIPv6Addresses=${{ matrix.parity }}" \
             -Djunit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer\$Random \
             -Djunit.jupiter.execution.order.random.seed=${{ matrix.seed }}
 
