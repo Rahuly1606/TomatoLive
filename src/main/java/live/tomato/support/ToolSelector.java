@@ -62,10 +62,19 @@ final class ToolSelector {
         if(!calls.tryAcquire()) return Selection.local("rate_limited");
         try {
             if(!budget.reserve(customer)) return Selection.local("rate_limited");
-            return requestTool(keywords);
+            return requestTool(customer,keywords);
         } finally { calls.release(); }
     }
-    private Selection requestTool(String question) {
+    private boolean rejectedToolCall(HttpResponse<String> response) {
+        if(protocol!=ToolProtocol.GROQ || response.statusCode()!=400) return false;
+        try {
+            return "tool_use_failed".equals(json.readTree(response.body()).at("/error/code").asText());
+        } catch(tools.jackson.core.JacksonException malformed) {
+            return false;
+        }
+    }
+
+    private Selection requestTool(UUID customer,String question) {
         String credential=key.strip().replaceFirst("^Bearer\\s+","").strip();
         if(credential.length()>1 && ((credential.startsWith("\"") && credential.endsWith("\"")) ||
                 (credential.startsWith("'") && credential.endsWith("'"))))
@@ -77,7 +86,18 @@ final class ToolSelector {
                 .header("Authorization","Bearer "+credential)
                 .header("Content-Type","application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            long deadline=System.nanoTime()+request.timeout().orElseThrow().toNanos();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+            // A failed model generation may succeed on a second attempt. Never replay provider error text.
+            if(rejectedToolCall(response) && deadline-System.nanoTime()>0) {
+                if(System.currentTimeMillis()<resumeAt.get() || !budget.reserve(customer))
+                    return Selection.local("rate_limited");
+                long remaining=deadline-System.nanoTime();
+                if(remaining<=0) return Selection.local("request_rejected");
+                var retry=HttpRequest.newBuilder(request,(name,value)->true)
+                    .timeout(Duration.ofNanos(remaining)).build();
+                response=client.send(retry,HttpResponse.BodyHandlers.ofString());
+            }
             if(response.statusCode()==429) {
                 var error=json.readTree(response.body()).path("error");
                 boolean exhausted="insufficient_quota".equals(error.path("type").asText())

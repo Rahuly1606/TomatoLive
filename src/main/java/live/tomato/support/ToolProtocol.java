@@ -24,13 +24,17 @@ enum ToolProtocol {
     },
     GROQ("https://api.groq.com/openai/v1/chat/completions") {
         @Override Map<String,Object> payload(String model,String question) {
-            var functions=allowed(question).stream().map(name->Map.of("type","function","function",
+            var names=allowed(question);
+            Object choice=names.size()==1
+                ? Map.of("type","function","function",Map.of("name",names.getFirst()))
+                : "required";
+            var functions=names.stream().map(name->Map.of("type","function","function",
                 Map.of("name",name,"description",description(name),
-                    "parameters",Map.of("type","object","properties",Map.of())))).toList();
+                    "parameters",Map.of("type","object","properties",Map.of(),"required",List.of(),"additionalProperties",false)))).toList();
             return Map.of("model",model,"messages",List.of(
-                Map.of("role","system","content","Call exactly one matching lookup tool with no arguments. Never answer directly."),
+                Map.of("role","system","content","Call exactly one matching lookup tool. Use the empty JSON object {} as arguments. Never answer directly."),
                 Map.of("role","user","content",question)),
-                "tools",functions,"tool_choice","required","reasoning_effort","low");
+                "tools",functions,"tool_choice",choice,"reasoning_effort","low");
         }
 
         @Override String tool(JsonNode result) {

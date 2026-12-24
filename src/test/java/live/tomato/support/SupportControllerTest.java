@@ -30,10 +30,14 @@ class SupportControllerTest {
             new TrackingService.Snapshot(order,"READY",null,null,null,eta,"SUCCEEDED","Awaiting assignment"));
     }
     @SuppressWarnings("unchecked")
-    void provider(int status,String body) throws Exception {
+    HttpResponse<String> response(int status,String body) {
         HttpResponse<String> response=mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(status);
         when(response.body()).thenReturn(body);
+        return response;
+    }
+    void provider(int status,String body) throws Exception {
+        var response=response(status,body);
         when(client.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any())).thenReturn(response);
     }
     @Test void requiredQuestionsConstrainBothProvidersAndRejectMisdirectedCalls() throws Exception {
@@ -60,6 +64,70 @@ class SupportControllerTest {
         var delay=controller("","").ask(jwt,new SupportController.Question(order,"Why is it late?"));
         assertThat(delay.tool()).isEqualTo("delay");
         assertThat(delay.answer()).contains("Awaiting assignment");
+    }
+
+    private static final String BAD_CALL="""
+        {"error":{"code":"tool_use_failed","type":"invalid_request_error","message":"private detail"}}
+        """;
+
+    @Test void groqForcesOnlyUnambiguousLookupsAndDisallowsArguments() {
+        var json=new ObjectMapper();
+        var delay=json.valueToTree(ToolProtocol.GROQ.payload("test","why order late"));
+        assertThat(delay.at("/tool_choice/type").asText()).isEqualTo("function");
+        assertThat(delay.at("/tool_choice/function/name").asText()).isEqualTo("delay");
+        var schema=delay.at("/tools/0/function/parameters");
+        assertThat(schema.path("properties").isObject()).isTrue();
+        assertThat(schema.path("additionalProperties").asBoolean(true)).isFalse();
+        assertThat(schema.path("required").isArray()).isTrue();
+        assertThat(ToolProtocol.GROQ.payload("test","time").get("tool_choice")).isEqualTo("required");
+        assertThat(ToolProtocol.OPENAI.payload("test","why late").get("tool_choice")).isEqualTo("required");
+    }
+
+    @Test void groqRetriesRejectedToolOnceWithFreshBudgetAndOriginalFacts() throws Exception {
+        snapshot(7);
+        var rejected=response(400,BAD_CALL);
+        var ok=response(200,"""
+            {"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"delay","arguments":"{}"}}]}}]}
+            """);
+        when(client.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any()))
+            .thenReturn(rejected).thenReturn(ok);
+        var answer=controller("","test").ask(jwt,new SupportController.Question(order,"Why is my order late?"));
+        assertThat(answer.provider()).isEqualTo("groq");
+        assertThat(answer.fallback()).isFalse();
+        assertThat(answer.answer()).isEqualTo("Awaiting assignment.");
+        verify(budget,times(2)).reserve(customer);
+        verify(tracking).snapshot(any(),any());
+        verify(client,times(2)).send(any(HttpRequest.class),any());
+    }
+
+    @Test void repeatedFailureStopsAtTwoAndKeepsGroundedAnswer() throws Exception {
+        snapshot(7);
+        provider(400,BAD_CALL);
+        var answer=controller("","test").ask(jwt,new SupportController.Question(order,"Why is it late?"));
+        assertThat(answer.fallback_reason()).isEqualTo("request_rejected");
+        assertThat(answer.answer()).isEqualTo("Awaiting assignment.");
+        assertThat(answer.toString()).doesNotContain("private detail");
+        verify(client,times(2)).send(any(HttpRequest.class),any());
+    }
+
+    @Test void retryCannotBypassBudget() throws Exception {
+        snapshot(7);
+        provider(400,BAD_CALL);
+        when(budget.reserve(customer)).thenReturn(true,false);
+        var answer=controller("","test").ask(jwt,question);
+        assertThat(answer.fallback_reason()).isEqualTo("rate_limited");
+        verify(client).send(any(HttpRequest.class),any());
+    }
+
+    @Test void otherBadRequestsAndOpenAiAreNeverRetried() throws Exception {
+        snapshot(7);
+        provider(400,BAD_CALL);
+        assertThat(support.ask(jwt,question).fallback_reason()).isEqualTo("request_rejected");
+        for(String body:java.util.List.of("invalid json","{\"error\":{\"code\":\"bad_model\"}}")) {
+            provider(400,body);
+            assertThat(controller("","test").ask(jwt,question).fallback_reason()).isEqualTo("request_rejected");
+        }
+        verify(client,times(3)).send(any(HttpRequest.class),any());
     }
 
     @Test void closedDeliveriesDoNotReportLiveAvailability() {
