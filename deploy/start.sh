@@ -27,6 +27,18 @@ umask 077
 # Only start local listeners for dependencies without a managed URL.
 private_ip=127.0.0.2
 ports=()
+if [[ "${1:-}" == --train ]]; then
+    # Rootless builders may keep waiting for inherited output pipes after Java exits.
+    stop_training_services() {
+        local pid
+        for pid in $(jobs -pr); do
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+        wait
+        epmd -kill >/dev/null 2>&1 || true
+    }
+    trap stop_training_services EXIT
+fi
 if [[ -z "${REDIS_URL:-}" ]]; then
     redis_password=$(openssl rand -hex 32)
     cat > redis.conf <<EOF
@@ -97,8 +109,9 @@ java_options=(-XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=
     -Xms48m -Xmx150m -Xss512k -XX:MaxDirectMemorySize=32m -XX:+ExitOnOutOfMemoryError)
 jar=/app/tomato-live-1.0.0.jar
 if [[ "${1:-}" == --train ]]; then
-    exec /opt/java/openjdk/bin/java "${java_options[@]}" -Dspring.context.exit=onRefresh \
+    /opt/java/openjdk/bin/java "${java_options[@]}" -Dspring.context.exit=onRefresh \
         -XX:ArchiveClassesAtExit=/tmp/tomato/app.jsa -jar "$jar"
+    exit 0
 fi
 /opt/java/openjdk/bin/java "${java_options[@]}" -Xshare:auto -XX:SharedArchiveFile=/app/app.jsa -jar "$jar" &
 wait -n

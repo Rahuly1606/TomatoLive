@@ -21,8 +21,9 @@ WORKDIR /tmp/tomato
 EXPOSE 10000
 # Only class metadata crosses from this isolated training stage to the final image.
 FROM runtime AS training
+# Require EOF as well as a successful JVM exit so leaked services fail the build.
 RUN --network=none PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)" EVAL_ENABLED=true \
-    timeout 180 bash /app/start.sh --train && test -s /tmp/tomato/app.jsa
+    timeout 180 bash -o pipefail -c 'bash /app/start.sh --train 2>&1 | cat' && test -s /tmp/tomato/app.jsa
 
 FROM runtime
 COPY --from=training /tmp/tomato/app.jsa /app/app.jsa
