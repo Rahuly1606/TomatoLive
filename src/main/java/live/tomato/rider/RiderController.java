@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/riders/{id}")
 class RiderController {
-    record Availability(boolean available,@Min(1) @Max(10) int capacity) {}
+    record Availability(Boolean available,@Min(1) @Max(10) int capacity) {}
     final JdbcClient db;
     final Locations locations;
     RiderController(JdbcClient db,Locations locations) { this.db=db; this.locations=locations; }
@@ -32,14 +32,17 @@ class RiderController {
             select available,capacity,active,capacity-active as remaining,
             (select count(*) from assignments where rider_id=r.id and completed_at is not null) completed_deliveries
             from riders r where id=?
-            """).param(id).query().listOfRows().stream().findFirst().orElse(Map.of("available",false,"active",0,"remaining",0)));
+            """).param(id).query().listOfRows().stream().findFirst()
+            .orElse(Map.of("available",false,"capacity",0,"active",0,"remaining",0,"completed_deliveries",0L)));
         state.put("online",Boolean.TRUE.equals(state.get("available")) && locations.latest(id).isPresent());
         return state;
     }
     @PutMapping("/availability") void available(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Availability body) {
         check(jwt,id);
-        db.sql("insert into riders(id,available,capacity) values(?,?,?) on conflict(id) do update set available=excluded.available,capacity=excluded.capacity")
-            .params(id,body.available,body.capacity).update();
+        db.sql("""
+            insert into riders(id,available,capacity) values(:id,coalesce(:available,false),:capacity)
+            on conflict(id) do update set available=coalesce(:available,riders.available),capacity=excluded.capacity
+            """).param("id",id).param("available",body.available).param("capacity",body.capacity).update();
     }
     @PostMapping("/location") void ping(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Locations.Ping ping) {
         check(jwt,id); locations.update(id,ping);

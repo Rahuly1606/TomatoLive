@@ -3,13 +3,9 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.security.*;
 import org.springframework.context.annotation.*;
-import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.jdbc.core.simple.JdbcClient;
 
 @Configuration
 class ApiConfiguration implements org.springframework.web.servlet.config.annotation.WebMvcConfigurer {
-    final JdbcClient db;
-    ApiConfiguration(JdbcClient db) { this.db=db; }
     @Override public void addViewControllers(org.springframework.web.servlet.config.annotation.ViewControllerRegistry registry) {
         registry.addRedirectViewController("/", "/docs");
     }
@@ -20,7 +16,6 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
         return new OpenAPI().components(new Components().addSecuritySchemes("bearer",new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")))
             .addSecurityItem(new SecurityRequirement().addList("bearer"));
     }
-    @Scheduled(fixedDelay=3600000) public void cleanSessions() { db.sql("delete from sessions where expires_at<now()").update(); }
     @Bean org.springdoc.core.customizers.OpenApiCustomizer contracts() {
         return spec -> {
             var components=spec.getComponents();

@@ -1,6 +1,6 @@
 # Testing Tomato Live
 
-For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and validates the documented paths, methods, required headers and tracking media type. A passing result establishes reachability and interface coverage. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
+For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and checks ten selected operations, two required headers and the tracking media type. Use the Maven suite for the full route inventory. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
 
 For timed dispatch, see the [five local Phase 6 trials](docs/phase6-dispatch.md) and [earlier Render results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
 
@@ -10,7 +10,7 @@ See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, ord
 
 Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a disposable database to a new name, starts the production profile with an empty Redis namespace and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata and protocol errors. `InfrastructureTest` runs the broker, database and Redis disruptions, malformed deliveries and quota scenarios in a separate disposable stack. No real provider credentials are required.
 
-Run `python -B simulator/test_simulation_checks.py` and `python -B -O simulator/test_simulation_checks.py` to check that optimization cannot remove acceptance checks. Missing audit counters fail the run.
+Run `python -B -m unittest discover -s simulator` and `python -B -O -m unittest discover -s simulator` to check that optimization cannot remove acceptance checks. Missing audit counters fail the run.
 
 ## Test isolation and CI
 
@@ -102,13 +102,17 @@ Use an isolated local stack for simulations and load tests. Let previous GPS sam
 
 ## Automated checks
 
-Run `mvn -B -ntp clean verify` from the repository root with JDK 21, Maven 3.9+ and Docker running. This builds the executable JAR and runs the full test suite. Leave `GROQ_API_KEY` and `OPENAI_API_KEY` unset to avoid live provider calls. Surefire writes results to `target/surefire-reports/`.
+Run `mvn -B -ntp clean verify` from the repository root with JDK 21, Maven 3.9+ and Docker running. This builds the executable JAR and runs the full test suite. The integration tests override provider keys and disable bootstrap even when credentials are inherited. Surefire writes results to `target/surefire-reports/`. The evaluation contract test also exports `target/openapi.json`. Ignore the random server port when comparing runs.
 
 For tests alone, run `mvn -B -ntp test`. Testcontainers creates disposable PostgreSQL, RabbitMQ and Redis services. The tests pause Redis, restart RabbitMQ, disconnect database clients and restore a dump into a separate database. The SSE test holds 50 authenticated subscriptions open until each receives a snapshot. The first run requires network access for dependencies and container images.
 
 | Test | Coverage |
 |---|---|
 | PlatformTest | HTTP authentication, session rotation and revocation, role checks, order pricing and replay, ownership, cancellation, paid status transitions, RabbitMQ dispatch, offer deadline, rejection and retry, duplicate acceptance, simultaneous orders competing for one slot, Redis expiry, tracking and local support |
+| InfrastructureTest | Deliberate dependency outages, durable parking, quota exhaustion and database restoration |
+| RecoveryTest | Production restart on restored data, session continuity, replay and incident redelivery |
+| StreamSamplesTest | Concurrent sample reuse, expiry and customer isolation |
+| ApiRequestsTest | Error sanitization, request IDs and retry headers |
 | WebhookServiceTest | Exact raw bytes, invalid MAC, timestamp windows, malformed signature |
 | SupportControllerTest | Tool routing, provider outage, ownership checks and exclusion of model-generated delivery facts |
 | TrackingServiceTest | Haversine units and zero distance |
@@ -192,7 +196,7 @@ The December 22 evaluation completed all 453 scheduled orders. The corrected run
 | Mean READY to first offer | 138 ms | 156 ms |
 | Scheduled arrival to confirmed delivery, p95 | 3.22 s | 3.35 s |
 
-Both database audits reported zero duplicate assignments, capacity violations and terminal queue failures. All 453 deliberate duplicate acceptance attempts were blocked. The final readiness check returned UP. The full result is in `reports/load-50000-20261222-081100.json` and its Docker samples are in `reports/resources-20261222-080514.csv`. During the peak stage the nine backend samples averaged 33.6% CPU and reached 728 MiB of memory. RabbitMQ had the largest sampled CPU spikes, reaching 510% (about 5.1 cores). Sampling covers the whole container, including health checks.
+Both database audits reported zero duplicate assignments, capacity violations and terminal queue failures. All 453 deliberate duplicate acceptance attempts were blocked. The final readiness check returned UP. The original JSON and Docker samples were local artifacts under the ignored `reports/` directory. They are absent from a fresh clone. During the peak stage the nine backend samples averaged 33.6% CPU and reached 728 MiB of memory. RabbitMQ had the largest sampled CPU spikes, reaching 510% (about 5.1 cores). Sampling covers the whole container, including health checks.
 
 ## Dispatch recovery
 
@@ -210,7 +214,9 @@ Import `postman/TomatoLive.postman_collection.json`. Set a Postman environment v
 
 ## Provider and infrastructure boundaries
 
-Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client opens 2,000 simultaneous subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
+Run `node simulator/streams.mjs 2000` against the loopback evaluation API with Node 22+. The client ramps up in groups of 25 with 300 ms pauses to reach 2,000 concurrent subscriptions across 100 orders and ten customer accounts. It checks order IDs, heartbeat delivery and the status change after cancellation. The result is saved in `reports/streams-*.json`.
+
+The historical endurance attempts were interrupted. The five two-minute trials do not establish a 24-hour result.
 
 Run `python -u simulator/run.py --endurance --orders 50000` from the repository root for the 24-hour test. It creates persistent evaluation accounts, rotates refresh tokens in memory on a staggered schedule, and sends an order every 1.728 seconds. Keep the host and Docker running. Each run has its own `reports/endurance-*/progress.json` checkpoint updated every ten scheduled orders. Only a final passed state indicates completion. The runner stops on a scheduling gap above 60 seconds. Its final audits use groups of 1,000 orders. V9 workload snapshots include active work across group boundaries. Legacy rows still require separate reconciliation.
 

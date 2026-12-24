@@ -13,11 +13,13 @@ class ProfileController {
     private final JdbcClient db;
     ProfileController(JdbcClient db) { this.db=db; }
     record Profile(UUID id,String email,String name,String role,String phone) {}
-    record Edit(@NotBlank @Size(max=100) String name,@Pattern(regexp="[+0-9 ()-]{6,24}") String phone) {}
+    record Edit(@NotBlank @Size(max=100) String name,@Pattern(regexp="^(?:[+0-9 ()-]{6,24})?$") String phone) {}
     @GetMapping Profile profile(@AuthenticationPrincipal Jwt jwt) {
         return db.sql("select id,email,name,role,phone from accounts where id=?").param(UUID.fromString(jwt.getSubject())).query(Profile.class).single();
     }
     @PatchMapping void edit(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Edit edit) {
-        db.sql("update accounts set name=?,phone=coalesce(?,phone) where id=?").params(edit.name.strip(),edit.phone,UUID.fromString(jwt.getSubject())).update();
+        // Keep null and omitted phone values compatible with existing clients.
+        db.sql("update accounts set name=?,phone=nullif(coalesce(?,phone),'') where id=?")
+            .params(edit.name.strip(),edit.phone,UUID.fromString(jwt.getSubject())).update();
     }
 }

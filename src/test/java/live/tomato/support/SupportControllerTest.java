@@ -15,7 +15,12 @@ class SupportControllerTest {
     final HttpClient client=mock(HttpClient.class);
     final TrackingService tracking=mock(TrackingService.class);
     final ProviderBudget budget=mock(ProviderBudget.class);
-    final SupportController support=new SupportController(tracking,new ObjectMapper(),client,budget,"local-test","test-model");
+    final SupportController support=controller("local-test","");
+
+    private SupportController controller(String openAi,String groq) {
+        return new SupportController(tracking,new ToolSelector(new ObjectMapper(),client,budget,
+            openAi,"test-model",groq,"groq-model"));
+    }
     @org.junit.jupiter.api.BeforeEach void allowCalls() { when(budget.reserve(customer)).thenReturn(true); }
     final UUID customer=UUID.randomUUID(), order=UUID.randomUUID();
     final Jwt jwt=Jwt.withTokenValue("test").header("alg","HS256").subject(customer.toString()).claim("scope","CUSTOMER").build();
@@ -46,7 +51,7 @@ class SupportControllerTest {
         assertThat(answer.answer()).contains("12 minutes").doesNotContain("999");
     }
     @Test void providerOnlyReceivesIntentVocabulary() {
-        assertThat(SupportController.intent("Where is my rider? Alex 123 Example Lane, alex@example.test "+order))
+        assertThat(ToolSelector.intent("Where is my rider? Alex 123 Example Lane, alex@example.test "+order))
             .isEqualTo("where rider");
         snapshot(12);
         assertThat(support.ask(jwt,new SupportController.Question(order,"123 Example Lane")).fallback()).isTrue();
@@ -61,7 +66,7 @@ class SupportControllerTest {
         verifyNoInteractions(client);
     }
     @Test void groqSelectsOnlyAllowedToolsAndNeverSuppliesFacts() throws Exception {
-        support.groqKey="test";
+        var support=controller("local-test","test");
         snapshot(12);
         provider(200,"""
             {"choices":[{"message":{"content":"999","tool_calls":[{"type":"function","function":{"name":"eta"}}]}}]}
@@ -76,7 +81,7 @@ class SupportControllerTest {
     }
     @Test void missingProviderStillAnswersPaymentFromAuthorizedFacts() {
         snapshot(12);
-        var local=new SupportController(tracking,new ObjectMapper(),client,budget,"","test-model");
+        var local=controller("","");
         var answer=local.ask(jwt,new SupportController.Question(order,"Was my payment received?"));
         assertThat(answer.provider()).isEqualTo("local");
         assertThat(answer.fallback()).isTrue();
@@ -85,7 +90,7 @@ class SupportControllerTest {
     }
     @Test void rejectedGroqCredentialGivesSafeFallback() throws Exception {
         snapshot(12);
-        support.groqKey="test";
+        var support=controller("local-test","test");
         provider(401,"private error detail");
         var result=support.ask(jwt,question);
         assertThat(result.fallback_reason()).isEqualTo("authentication_failed");

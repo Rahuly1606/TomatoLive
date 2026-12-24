@@ -4,11 +4,11 @@ Flyway runs versioned SQL before Hibernate validates the account mapping. Apply 
 
 | Version | Changes |
 |---|---|
-| [V1](src/main/resources/db/migration/V1__accounts.sql) | Accounts with unique normalized email, one constrained role, revocable sessions with hashed refresh tokens |
+| [V1](src/main/resources/db/migration/V1__accounts.sql) | Unique email enforced by PostgreSQL after application normalization, one constrained role, revocable sessions with hashed refresh tokens |
 | [V2](src/main/resources/db/migration/V2__fulfilment.sql) | Catalog, address book, price snapshots, orders, items, payment event history, idempotency keys, offers, assignments, dispatch attempts, notifications and outbox |
 | [V3](src/main/resources/db/migration/V3__operations.sql) | Durable admin enablement audit |
 | [V4](src/main/resources/db/migration/V4__dispatch_retries.sql) | Unique scheduled retry per order and terminal queue failure archive |
-| [V5](src/main/resources/db/migration/V5__contact_details.sql) | Optional customer contact phone number |
+| [V5](src/main/resources/db/migration/V5__contact_details.sql) | Optional phone number for accounts of any role |
 | [V6](src/main/resources/db/migration/V6__dispatch_routes.sql) | Optional route IDs and unique stop positions, indexes for unpaired assignments and ready orders, surge flag on dispatch attempts |
 | [V7](src/main/resources/db/migration/V7__dispatch_recovery_indexes.sql) | Indexes for terminal failure checks, recent dispatch attempts and the oldest READY orders during recovery |
 | [V8](src/main/resources/db/migration/V8__dispatch_recovery.sql) | Operator retry history, exceptional closures with assignment or failure snapshots, and open kitchen work index |

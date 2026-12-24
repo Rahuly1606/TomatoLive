@@ -4,6 +4,10 @@
 
 The [four-order review](../README.md#terminal-or-ai-agent) ran against backend revision `a2eb3f8` on free Render. One rider with capacity two accepted the first pair of orders. The second pair became ready while both slots were occupied. A read-only PostgreSQL check matched the four synthetic order IDs to the payment, assignment and dispatch records.
 
+## Evidence sources
+
+The script checks public HTTP behavior and aggregate counters. The surge flag, database row counts and assignment history came from separate database inspection. Quota resets and validation probes were separate manual checks. These historical observations have not been repeated on the current deployment.
+
 ## Four-order review
 
 | Check | Observed result |

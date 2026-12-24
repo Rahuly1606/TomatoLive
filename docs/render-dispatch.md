@@ -41,6 +41,14 @@ To repeat one trial, follow the [runner setup and command](../README.md#timed-di
 - Neon confirmed 100 distinct riders per final trial, capacity 2 and no outstanding rider load afterward. All assigned riders were in their trial group. Distinct assigned rider counts vary because eligibility and distance govern selection.
 - Every trial ended with readiness UP, no pending offers, no remaining outbox rows for the group and no recorded failed jobs. The simulator reported zero capacity violations, duplicate assignments and queue processing failures. Private Render logs were unavailable. Missing broker samples do not establish an empty queue, worker counts or error-free logs.
 
+## Reconcile the historical measurements
+
+This tracked report and its CSV supersede local working copies. The earlier 23 December comparison used five trials per build. On `0cb4a3b`, 1,282 client responses and 1,279 database assignments met the deadline out of 1,500 orders. On `2ee208f`, the counts were 1,490 and 1,489. Those ten trials are separate from the eleven CSV rows above. The table error column adds warm-up and peak errors, including the single warm-up failure in the first row.
+
+Run `python -B -m unittest discover -s simulator -p test_dispatch_reports.py` from the repository root. It reconciles all eleven CSV rows against the published counts and cutoffs and checks the final five-run sequence. The historical recording variant also kept order identifiers for SQL checks. The published aggregates cannot independently reconstruct membership or the original database events.
+
+These runs predate migration V9. Assignment timestamps used transaction start time, which can precede the write and commit. V9 records wall-clock write time. Neither timestamp measures when the client received an acceptance. Keep the two clocks separate when comparing with the [local trials](phase6-dispatch.md).
+
 ## Reading the CSV
 
 Each row is one measured peak. The commit and run together identify it. Times and latencies are seconds, rates are orders per second. `simulator_passed` is the unchanged runner result. `passed` additionally requires all 300 assignments by the raw database cutoff, the right rider group and all 300 final deliveries. `errors` counts peak errors. `warmup_errors` counts the separate warm-up. Blank broker fields and `logs_checked=False` indicate unavailable monitoring. The counts for pending offers, failed jobs and outbox rows are scoped to the trial orders. The CSV contains aggregates only. No actor credentials, customer details or order IDs are included.

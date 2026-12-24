@@ -47,7 +47,7 @@ For persistent evaluation data, configure these variables together in Render's e
 |---|---|
 | `DATABASE_URL` | Direct JDBC endpoint, e.g. `jdbc:postgresql://HOST/neondb?sslmode=verify-full`. Omit credentials from the URL. |
 | `DB_USER`, `DB_PASSWORD` | Database role and its actual password, replacing the demo password |
-| `JWT_SECRET` | Stable Base64 encoding of 32 random bytes to preserve sessions across restarts |
+| `JWT_SECRET` | Stable Base64 encoding of 32 random bytes for access tokens. Without this setting the bundled launcher generates a fresh signing key at each startup |
 | `PAYMENT_WEBHOOK_SECRET` | Private evaluation signer secret |
 | `EVAL_ENABLED` | `true` for the judging environment only |
 | `GROQ_API_KEY` | Optional private free-tier key for model-selected tools |
@@ -61,7 +61,7 @@ Flyway applies the schema on startup. This switches databases without copying ex
 3. Provision an administrator through `BOOTSTRAP_ADMIN=true`, a fresh `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD`. Remove the bootstrap credentials and restart after account creation. Disablement invalidates sessions. Never bootstrap over an existing non-admin identity.
 4. Terminate HTTPS at a trusted reverse proxy. Forward bearer credentials. Configure a streaming response timeout greater than 130 seconds and turn off response buffering for the tracking endpoint. Set `CORS_ORIGINS` to a comma-separated list if browser clients on other origins require access.
 5. Use `/actuator/health/readiness` for traffic admission and `/actuator/health/liveness` for process checks. Record HTTP metrics, outbox backlog, Rabbit queue depth, failed jobs and connection pool utilization. IP rate limiting keys on the actual peer address. A shared ingress needs corresponding edge limits or trusted proxy configuration.
-6. Back up PostgreSQL and broker data and test restore. Keep the JWT key and webhook secret in the recovery plan. Changing the JWT key invalidates outstanding tokens. Roll out compatible migrations before mixed-version application instances serve traffic.
+6. Back up PostgreSQL and broker data and test restore. Keep the JWT key and webhook secret in the recovery plan. Changing the JWT key invalidates access tokens. Refresh tokens are stored independently as hashes and remain usable while the session is valid. Revoke affected sessions separately after a compromise. Roll out compatible migrations before mixed-version application instances serve traffic.
 7. Assign an operator to review failed jobs and unfinished orders. Follow [operator recovery](#operator-recovery) after upgrading all API and worker replicas. Before enabling V9 relays, drain and stop older workers. Older retry writers cannot clear an in-flight claim. Allow 30 seconds for abandoned claims to become eligible again, plus polling and processing time. Include index creation on assignments in the migration maintenance budget.
 
 ### Isolation and request budgets
@@ -73,6 +73,12 @@ Limit incoming bodies at the proxy as well as the application's 128 KiB request-
 Provider selection allows eight simultaneous calls per instance. Redis budgets allow 12 reservations per customer and 120 across the shared deployment per minute. Clients still receive local answers under pressure. Keep provider keys unset for entirely local support.
 
 Evaluation access expiration does not delete data. At the end of an evaluation, retire its dedicated data stores and snapshots under the agreed retention policy. Production operators must define retention for source orders, old replay payloads, event IDs, fingerprints, audit data and backups. Expiring replay records changes deduplication guarantees.
+
+### Rollout and rollback checks
+
+Check the effective database and broker URLs and available connections before rollout. Bundled storage under the launcher's temporary directory is disposable. For a managed database, validate a restore in an isolated environment and record a recovery point. Stop if the schema, available connection budget or signing keys differ from the rollout plan.
+
+Drain streams and workers before rolling back. Keep the previous image digest and compare its writers with the active migrations. Older binaries that ignore relay claims or evaluation boundaries must stay offline. When the prior application cannot read current rows, deploy a compatible forward fix or restore the complete isolated stack and reconcile later writes before serving traffic.
 
 ### Monitoring and response
 

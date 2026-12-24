@@ -1,16 +1,32 @@
 # Tomato Live
 
-**Order dispatch and live delivery tracking for one city** · India AI Open, Round 2 · Backend
+**Single-city food delivery backend** · India AI Open, Round 2
 
-[Open live Swagger UI](https://tomatolive-rahuly1606.onrender.com/docs) · [Check readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) · [OpenAPI JSON](https://tomatolive-rahuly1606.onrender.com/v3/api-docs) · [Architecture and data model](ARCHITECTURE.md) · [Run locally with Docker](#local-demo)
+Java 21 · Spring Boot 4 · PostgreSQL · Redis GEO · RabbitMQ · Server-Sent Events
 
-A customer orders lunch. Once payment succeeds and the restaurant marks the food ready, a RabbitMQ worker offers the order to the nearest eligible rider. The customer follows the rider and ETA over Server-Sent Events (SSE). PostgreSQL enforces assignments and capacity even when riders respond concurrently.
+[Try Swagger](https://tomatolive-rahuly1606.onrender.com/docs) · [Run locally](#local-demo) · [Architecture](ARCHITECTURE.md) · [API reference](#http-reference) · [Verification](TESTING.md) · [Operations](DEPLOYMENT.md) · [Engineering review](docs/engineering-review.md)
 
-Swagger opens without a login. [Generate test logins](#test-logins) to call protected endpoints. The [local demo](#local-demo) simulates GPS updates and a signed mock payment.
+Tomato Live takes an order from signed mock payment through restaurant preparation, rider assignment and live delivery tracking. The central challenge is keeping a rider’s last available slot from going to two customers when offers, retries and cancellations race.
+
+| Engineering decision | How to verify it |
+|---|---|
+| A transaction saves kitchen readiness and dispatch work together. A worker can safely receive the same job again. | [Dispatch lifecycle](ARCHITECTURE.md#order-lifecycle) and [recovery drill](TESTING.md#recovery-and-contract-checks) |
+| Redis ranks nearby riders. PostgreSQL checks capacity under a lock and records the load at acceptance. | [Assignment checks](MIGRATIONS.md#check-delivery-invariants) |
+| Tracking streams share short-lived samples only for the same customer and order. Each connection checks its own session. | [1,000-stream comparison](docs/phase4-performance.md) |
+| Support providers choose a lookup using filtered keywords. Only the application reads order facts and writes the answer. | [Support tests](src/test/java/live/tomato/support/SupportControllerTest.java) |
+
+### Measured results
+
+| Environment | Workload | Observed outcome |
+|---|---|---|
+| [Local Docker](docs/phase6-dispatch.md) | Five trials, each with 300 orders and 100 available riders | 1,500 of 1,500 orders delivered within their trial’s 120 seconds. Between 19 and 44 riders received assignments per trial. Lifecycle p95 ranged from 0.47 to 9.51 seconds. |
+| [Free Render, December 2026](docs/render-dispatch.md) | Five consecutive trials after earlier misses, 300 orders per trial | Last assignment at 115.35–118.64 seconds on the database clock. All orders eventually delivered. [All 11 trials](docs/render-dispatch.csv) |
+
+The simulator shortens travel times. The local results measure delivery and the hosted deadline measures assignment. Neither series establishes sustained production throughput.
+
+Swagger opens without a login. [Generate test logins](#test-logins) to call protected endpoints. [Check readiness](https://tomatolive-rahuly1606.onrender.com/actuator/health/readiness) before starting a walkthrough. [Historical feature checks](docs/live-review.md) describe the earlier hosted build.
 
 > The free Render demo sleeps after inactivity. Allow a few minutes for a cold start, then check for `{"status":"UP"}`. Neon PostgreSQL stores orders and payments. Redis locations and RabbitMQ queues are temporary. After a restart, refresh rider GPS and generate new actors if your tokens have expired or become invalid. Use synthetic data only. Payments never move money.
-
-**Dispatch result · 23 December 2026.** In five consecutive trials on free Render, 100 moving riders were available to serve 300 orders per trial. The last assignment in each trial occurred between 115.35 and 118.64 seconds after the start. Every order was eventually delivered. [All runs and limitations](docs/render-dispatch.md) · [Aggregate results](docs/render-dispatch.csv) · [Live feature checks](docs/live-review.md)
 
 ## Choose a review path
 
@@ -48,7 +64,7 @@ For the full [review script](simulator/review.py), run the next command. It crea
 python simulator/review.py --live
 ```
 
-Expect exit code 0, four deliveries, a cleared route, no duplicate assignments, and Groq responses with `fallback False`. The script prints synthetic order IDs for an authorized operator to check surge. It never prints tokens. A failure stops the script and may leave test records. Use fresh actors on the next run. For an isolated [local demo](#local-demo), omit `--live` and use the local signing secret. Local support can use its built-in fallback.
+Expect exit code 0, four deliveries, a cleared route and no duplicate assignments. Provider metadata depends on deployment configuration and quota. The script prints synthetic order IDs for an authorized operator to check surge. It never prints tokens. A failure stops the script and may leave test records. Use fresh actors on the next run. For an isolated [local demo](#local-demo), omit `--live` and use the local signing secret. Local support can use its built-in fallback.
 
 To include the rate-limit check, use `python simulator/review.py --live --rate-limit` **instead of** the command above. Allow at least 60 seconds without actor requests from the same address first. This deliberately uses the whole actor quota. Run other checks after the window resets.
 
@@ -239,7 +255,7 @@ Orders can be cancelled by the customer or restaurant while PLACED with `{"statu
 
 ### Manual accounts
 
-For password-based test logins, use a unique synthetic email and a 12–72 character password (at most 72 UTF-8 bytes). POST `email`, `name`, `password` and `role` to `/api/auth/register`. Public roles are CUSTOMER, RESTAURANT and RIDER. Login accepts email and password. Access tokens expire after 15 minutes. POST the refresh token to rotate the session, or logout to revoke it. Authentication checks the session and account on each request.
+For password-based test logins, use a unique synthetic email and a 12–72 character password (at most 72 UTF-8 bytes). POST `email`, `name`, `password` and `role` to `/api/auth/register`. Public roles are CUSTOMER, RESTAURANT and RIDER. Login accepts email and password. Access tokens expire after 15 minutes. A normal refresh token lasts up to 14 days and is consumed on rotation. Evaluation sessions have a fixed 48-hour limit from account creation. POST the refresh token to rotate the session, or logout to revoke it. Authentication checks the session and account on each request.
 
 A restaurant configures `/api/restaurants/me` with `{"place":{"address":"Kitchen","latitude":16.5,"longitude":80.6},"available":true}` and creates menu items with `{"name":"Lunch","price":12000}`. A rider sets availability with `{"available":true,"capacity":2}` and posts GPS coordinates with an ISO-8601 UTC timestamp. Redis GEO search is limited to the operational range of ±85 degrees latitude and a 15 km pickup radius.
 
@@ -255,7 +271,7 @@ Swagger lists the request schemas and methods. The included Postman collection d
 | /restaurants/me, /restaurants/me/menu | PUT operating details, POST menu item |
 | /orders, /orders/{id}, /orders/{id}/status | POST create, GET scoped list or details, POST transition |
 | /payments/webhook | POST signed raw JSON |
-| /riders/{id}/availability, /riders/{id}/location | PUT availability and capacity, POST/GET current location |
+| /riders/{id}/availability, /riders/{id}/location | GET/PUT availability and capacity, POST/GET current location |
 | /riders/{id}/offers, /riders/{id}/offers/{offerId}/accept or /reject | GET pending offers, POST decision |
 | /riders/{id}/route | GET remaining stops in each paired route for the signed-in rider |
 | /orders/{id}/track | GET authenticated SSE stream |
@@ -271,7 +287,13 @@ Order history accepts a zero-based `page` and an optional exact `status` or `ACT
 
 ### Receive offers without repeated polling
 
-`GET /api/riders/{id}/offers` still returns immediately. With `?waitForOffer=true`, a rider can leave one request open for up to 15 seconds. The server checks pending offers before waiting and reads them again when a new offer commits or the wait expires. A second concurrent request for the same rider returns immediately. The wake-up signal is local to one application instance. PostgreSQL remains authoritative across restarts and instances.
+`GET /api/riders/{id}/offers` still returns immediately. With `?waitForOffer=true`, a rider can leave one request open for up to 15 seconds. The server checks pending offers before waiting and reads them again when a new offer commits or the wait expires. A second concurrent request for the same rider on that instance returns immediately. The wake-up signal is local to one application instance. PostgreSQL remains authoritative across restarts and instances.
+
+### Profile and availability updates
+
+- `PATCH /api/me` requires a nonblank name. Omitting `phone` or supplying null keeps the stored number. Send `{"name":"Alex","phone":""}` to clear it.
+- `PUT /api/riders/{id}/availability` requires capacity from 1 to 10. Before setup, GET returns zero capacity, active, remaining and completed deliveries, with `available` and `online` false. A fresh GPS ping is also required to be online.
+- Rider and restaurant updates preserve the existing `available` flag when omitted or null. A new record defaults to false. Send `"available":false` explicitly to go offline. Older builds treated omission as false.
 
 ## Verify batching and surge
 
@@ -340,7 +362,12 @@ The OpenAPI document uses bearer authentication by default. Registration, login,
 | BOOTSTRAP_ADMIN, ADMIN_EMAIL, ADMIN_PASSWORD | Create an operator on startup when explicitly enabled. Minimum password length 16 |
 | ETA_SPEED_KMH | Estimated average speed, default 22 |
 | DISPATCH_WORKERS, DB_POOL_SIZE | Rabbit consumer concurrency and maximum database connections, defaults 4 and 20. The Render launcher defaults to 6 workers and 10 connections with bundled PostgreSQL, or 20 connections with an external database. |
+| DISPATCH_RADIUS_KM | Positive pickup search radius in kilometres, default 15 |
+| OUTBOX_INTERVAL_MS | Delay between relay runs in milliseconds, default 250 |
+| CORS_ORIGINS | Comma-separated browser origins. Empty by default. |
 | DISPATCH_MAX_WAIT_SECONDS | Positive search window starting at READY or the latest operator retry, default 900. Existing offers keep their 30-second decision window. |
+
+Compose forwards the radius, relay interval and CORS settings from the environment or `.env`. For direct Java launches, export them in the process environment. Configure service URLs separately as described in [local setup](#local-demo).
 
 ## Load test results
 
@@ -418,7 +445,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 
 **Automated verification and documentation.** Codex ran the [review script](simulator/review.py) and load simulations, compared results with database records and helped prepare the setup instructions, [architecture notes](ARCHITECTURE.md) and [performance report](docs/render-dispatch.md).
 
-**Runtime support.** Groq or OpenAI selects a read-only support tool. The backend checks order ownership and formats the answer from order data. If the provider is unavailable, the service returns a local summary. Ordering, payment, dispatch and tracking run independently of the model.
+**Runtime support.** Groq or OpenAI selects a read-only support tool. The backend checks order ownership and formats the answer from order data. If the provider is unavailable, local rules select payment, rider status, rider location or a general summary. Ordering, payment, dispatch and tracking run independently of the model.
 
 ## Project map
 

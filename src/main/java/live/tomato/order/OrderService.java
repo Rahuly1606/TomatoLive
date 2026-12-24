@@ -3,7 +3,7 @@ import java.util.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import live.tomato.common.Actor;
-import live.tomato.restaurant.CatalogController.Place;
+import live.tomato.common.Place;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

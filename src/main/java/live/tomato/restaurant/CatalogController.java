@@ -7,22 +7,24 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import live.tomato.common.Actor;
+import live.tomato.common.Place;
 
 @RestController
 @RequestMapping("/api")
 public class CatalogController {
     private final JdbcClient db;
     CatalogController(JdbcClient db) { this.db=db; }
-    public record Place(@NotBlank @Size(max=500) String address,@NotNull @DecimalMin("-85") @DecimalMax("85") Double latitude,
-        @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude) {}
-    record Restaurant(@Valid @NotNull Place place,boolean available) {}
+    record Restaurant(@Valid @NotNull Place place,Boolean available) {}
     record Item(@NotBlank @Size(max=100) String name,@Min(1) @Max(10000000) long price) {}
     @PutMapping("/restaurants/me") void restaurant(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Restaurant r) {
         Actor a=Actor.from(jwt); a.require("RESTAURANT");
         db.sql("""
-            insert into restaurants values(?,?,?,?,?) on conflict(id) do update set address=excluded.address,
-            latitude=excluded.latitude,longitude=excluded.longitude,available=excluded.available
-            """).params(a.id(),r.place.address,r.place.latitude,r.place.longitude,r.available).update();
+            insert into restaurants(id,address,latitude,longitude,available)
+            values(:id,:address,:lat,:lng,coalesce(:available,false))
+            on conflict(id) do update set address=excluded.address,latitude=excluded.latitude,
+                longitude=excluded.longitude,available=coalesce(:available,restaurants.available)
+            """).param("id",a.id()).param("address",r.place.address()).param("lat",r.place.latitude())
+            .param("lng",r.place.longitude()).param("available",r.available).update();
     }
     @PostMapping("/restaurants/me/menu") UUID menuItem(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Item i) {
         Actor a=Actor.from(jwt); a.require("RESTAURANT");
@@ -47,12 +49,12 @@ public class CatalogController {
     @PostMapping("/me/addresses") UUID address(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Place p) {
         Actor a=Actor.from(jwt); a.require("CUSTOMER");
         UUID id=UUID.randomUUID();
-        db.sql("insert into addresses values(?,?,?,?,?)").params(id,a.id(),p.address,p.latitude,p.longitude).update();
+        db.sql("insert into addresses values(?,?,?,?,?)").params(id,a.id(),p.address(),p.latitude(),p.longitude()).update();
         return id;
     }
     @PutMapping("/me/addresses/{id}") void updateAddress(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody Place p) {
         if(db.sql("update addresses set address=?,latitude=?,longitude=? where id=? and customer_id=?")
-            .params(p.address,p.latitude,p.longitude,id,Actor.from(jwt).id()).update()==0)
+            .params(p.address(),p.latitude(),p.longitude(),id,Actor.from(jwt).id()).update()==0)
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"Unknown address");
     }
     @GetMapping("/me/addresses") List<Map<String,Object>> addresses(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page) {

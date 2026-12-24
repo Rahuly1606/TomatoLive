@@ -21,7 +21,7 @@ Use the order UUID to correlate the [HTTP walkthrough](README.md#walk-through-on
 
 ### How support obtains facts
 
-The [support controller](src/main/java/live/tomato/support/SupportController.java) checks customer ownership before answering. A configured provider selects a lookup from the [six supported tools](README.md#questions-for-a-support-review). The application formats the response using authorized state. Provider failures fall back to local selection. No model call is needed to accept a payment or dispatch an order.
+The [support controller](src/main/java/live/tomato/support/SupportController.java) checks customer ownership before answering. The [selector](src/main/java/live/tomato/support/ToolSelector.java) filters intent words and applies budgets and cooldowns. The [protocol adapters](src/main/java/live/tomato/support/ToolProtocol.java) build provider requests and accept only a known lookup name. A configured provider selects a lookup from the [six supported tools](README.md#questions-for-a-support-review). The application formats the response using authorized state. Provider failures fall back to local selection. No model call is needed to accept a payment or dispatch an order.
 
 ## Design trade-offs
 
@@ -31,7 +31,7 @@ Redis still expires each GPS hash 60 seconds after the device timestamp. Every f
 
 | Decision | Benefit | Cost or failure mode |
 |---|---|---|
-| One Spring Boot application with separate HTTP and RabbitMQ workers | A single build can run the entire lifecycle. An HTTP request never waits for rider selection. | The API, tracking and workers compete for CPU and database connections. Independent scaling would require separating these roles. |
+| One Spring Boot application with separate HTTP and RabbitMQ workers | A single build can run the entire lifecycle. The READY request commits before asynchronous selection. Riders can opt into a 15-second offer wait. | The API, tracking and workers compete for CPU and database connections. Independent scaling would require separating these roles. |
 | PostgreSQL outbox and confirmed queue publish | READY and the dispatch intent commit together. A broker outage leaves work available for retry. | A crash after publication can produce a duplicate job. The worker locks the order and rechecks eligibility before issuing an offer. |
 | Redis GEO with expiring GPS, PostgreSQL for reservations | Proximity search stays fast. An assignment depends on a transactional capacity check at acceptance. | An old GEO member can remain after its GPS expires. Search filters stale locations. A Redis restart requires fresh pings. |
 | Customer SSE with two-second sampling | A reconnect can start from current authorized state without maintaining a replay log. | Cost grows with open connections. Brief intermediate changes may be missed. Distance-based ETA does not account for traffic. |
@@ -72,7 +72,14 @@ erDiagram
   ORDERS ||--o{ OFFERS : receives
   RIDERS ||--o{ OFFERS : receives
   ORDERS ||--o| ASSIGNMENTS : reserves
+  ACCOUNTS ||--o{ ORDER_KEYS : submits
+  ORDERS ||--o{ ORDER_KEYS : identifies
+  ACCOUNTS ||--o{ ADMIN_AUDIT : acts
   ORDERS ||--o| OUTBOX : schedules
+  ORDERS ||--o{ FAILED_DISPATCH_JOBS : escalates
+  ORDERS ||--o{ DISPATCH_RECOVERIES : retries
+  ORDERS ||--o| FULFILMENT_CLOSURES : closes
+  ORDERS ||--o| ASSIGNMENT_LOAD : records
   ORDERS ||--o{ DISPATCH_ATTEMPTS : records
   RIDERS ||--o{ ASSIGNMENTS : handles
   ORDERS ||--o{ NOTIFICATIONS : generates
@@ -109,7 +116,11 @@ flowchart TD
   Relay --> Publish[Publish persistent job after claim commits]
   Publish --> Confirm[Confirm and delete only rows still owned by the claim]
   Publish --> Lock[Worker locks order]
-  Lock --> GEO[Search by increasing pickup distance]
+  Lock --> Deadline{Search window expired?}
+  Deadline -->|yes| Archive[Archive incident and notify customer]
+  Deadline -->|no| GEO[Search by increasing pickup distance]
+  Archive -->|operator retry| Relay
+  Archive -->|operator closure| Closed[Cancel with audit record]
   GEO --> Eligible{Fresh available rider with room?}
   Eligible -->|yes| Offer[Insert offer and notification]
   Eligible -->|no| Retry[Retry after 3 seconds in surge or 15 seconds otherwise]
@@ -118,7 +129,7 @@ flowchart TD
   Offer -->|accepted| Assign[Reserve capacity and insert assignment atomically]
 ```
 
-On redelivery, the worker locks the order and checks its status, pending offers, assignment and archived failures. Repeated processing failures route to the dead-letter queue. The failure handler checks for a successful or scheduled dispatch before archiving a failure.
+The broker can deliver the message before the publisher receives confirmation. A retry clears the old claim so that a late confirmation cannot delete the new job. On redelivery, the worker locks the order and checks its status, pending offers, assignment and archived failures. Repeated processing failures route to the dead-letter queue. The failure handler checks for a successful or scheduled dispatch before archiving a failure.
 
 The relay has a dedicated scheduler thread. Expiry and stranded-order recovery share two other threads. Broker probes, metrics and session cleanup use the two maintenance threads. All three pools still share the application's database connections. Fixed delays are measured from completion, so a slow job does not overlap its next invocation.
 

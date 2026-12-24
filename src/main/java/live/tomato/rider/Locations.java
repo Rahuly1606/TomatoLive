@@ -108,13 +108,4 @@ public class Locations {
         if(columns==null || columns.isEmpty()) return new Ranked("","",false);
         return new Ranked(columns.get(0).toString(),columns.get(1).toString(),"1".equals(columns.get(2)));
     }
-    public record Candidate(String id,String distanceKm) {}
-    public List<Candidate> candidates(double lat,double lng) {
-        Ranked columns=ranked(lat,lng);
-        if(columns.ids().isEmpty()) return List.of();
-        String[] ids=columns.ids().split(","), distances=columns.distances().split(",");
-        var result=new ArrayList<Candidate>(ids.length);
-        for(int i=0;i<ids.length;i++) result.add(new Candidate(ids[i],distances[i]));
-        return result;
-    }
 }

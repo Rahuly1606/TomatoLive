@@ -58,6 +58,58 @@ class PlatformTest {
     @Autowired org.springframework.jdbc.core.simple.JdbcClient db;
     @Autowired org.springframework.security.oauth2.jwt.JwtEncoder encoder;
     @Autowired org.springframework.security.oauth2.jwt.JwtDecoder decoder;
+    @Test void profileRetainsOmittedAndNullPhoneAndSupportsExplicitRemoval() {
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(auth.createEvaluationSession(live.tomato.auth.Account.Role.CUSTOMER).token());
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String phone="1234567890";
+        for(String value:List.of(",\"phone\":\""+phone+"\"","",",\"phone\":null")) {
+            var edit=new HttpEntity<>("{\"name\":\"Customer\""+value+"}",headers);
+            assertThat(http.exchange("/api/me",HttpMethod.PATCH,edit,String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(http.exchange("/api/me",HttpMethod.GET,new HttpEntity<>(headers),Map.class)
+                .getBody().get("phone")).isEqualTo(phone);
+        }
+        var bad=new HttpEntity<>(Map.of("name","Customer","phone","invalid"),headers);
+        assertThat(http.exchange("/api/me",HttpMethod.PATCH,bad,String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        var clear=new HttpEntity<>(Map.of("name","Customer","phone",""),headers);
+        assertThat(http.exchange("/api/me",HttpMethod.PATCH,clear,String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(http.exchange("/api/me",HttpMethod.GET,new HttpEntity<>(headers),Map.class)
+            .getBody().get("phone")).isNull();
+    }
+
+    @Test void riderSetupHasStableFieldsAndCapacityEditsPreserveAvailability() {
+        var rider=auth.createEvaluationSession(live.tomato.auth.Account.Role.RIDER);
+        String path="/api/riders/"+rider.id()+"/availability";
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(rider.token());
+        var initial=http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class).getBody();
+        assertThat(initial.size()).isEqualTo(6);
+        assertThat(initial.path("capacity").asInt(-1)).isZero();
+        assertThat(initial.path("completed_deliveries").asInt(-1)).isZero();
+        for(var change:List.<Map<String,Object>>of(Map.of("capacity",1),Map.of("capacity",2,"available",true),
+                Map.of("capacity",3),Map.of("capacity",4,"available",false))) {
+            http.put(path,new HttpEntity<>(change,headers));
+            var result=http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),tools.jackson.databind.JsonNode.class).getBody();
+            assertThat(result.propertyNames()).isEqualTo(initial.propertyNames());
+            assertThat(result.path("capacity").asInt()).isEqualTo((int)change.get("capacity"));
+            assertThat(result.path("available").asBoolean()).isEqualTo(Set.of(2,3).contains(change.get("capacity")));
+        }
+    }
+
+    @Test void restaurantLocationEditsPreserveAvailability() {
+        var shop=auth.createEvaluationSession(live.tomato.auth.Account.Role.RESTAURANT);
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(shop.token());
+        for(int i=0;i<3;i++) {
+            var body=new HashMap<String,Object>();
+            body.put("place",Map.of("address","Kitchen "+i,"latitude",16.5,"longitude",80.6));
+            if(i==1) body.put("available",true);
+            http.put("/api/restaurants/me",new HttpEntity<>(body,headers));
+            assertThat(db.sql("select address,available from restaurants where id=?").param(shop.id()).query().singleRow())
+                .containsEntry("address","Kitchen "+i).containsEntry("available",i>0);
+        }
+    }
+
     @Test void homepageRedirectKeepsApiAuthentication() throws Exception {
         var root=java.net.URI.create(http.getRootUri()+"/");
         try(var client=java.net.http.HttpClient.newHttpClient()) {
@@ -185,7 +237,7 @@ class PlatformTest {
         var c=new live.tomato.common.Actor(customer.id(),"CUSTOMER");
         var s=new live.tomato.common.Actor(restaurant.id(),"RESTAURANT");
         var r=new live.tomato.common.Actor(rider.id(),"RIDER");
-        var body=new live.tomato.order.OrderService.Create(s.id(),new live.tomato.restaurant.CatalogController.Place("Home",16.52,80.62),
+        var body=new live.tomato.order.OrderService.Create(s.id(),new live.tomato.common.Place("Home",16.52,80.62),
             List.of(new live.tomato.order.OrderService.Line(item,1)));
         var order=orders.create(c,"repeat",body);
         var streamingClient=java.net.http.HttpClient.newHttpClient();
@@ -572,7 +624,7 @@ class PlatformTest {
         db.sql("insert into menu_items values(?,?,'Soup',5000),(?,?,'Rice',2500)")
             .params(first,shop,second,shop).update();
         var actor=new live.tomato.common.Actor(customer,"CUSTOMER");
-        var door=new live.tomato.restaurant.CatalogController.Place("Door",20.1,20.1);
+        var door=new live.tomato.common.Place("Door",20.1,20.1);
         var soup=new live.tomato.order.OrderService.Line(first,2);
         var rice=new live.tomato.order.OrderService.Line(second,3);
         var missing=new live.tomato.order.OrderService.Line(UUID.randomUUID(),1);
@@ -593,7 +645,7 @@ class PlatformTest {
         db.sql("insert into restaurants values(?,'Shop',20,20,true)").param(shop).update();
         db.sql("insert into menu_items values(?,?,'Lunch',5000)").params(item,shop).update();
         var actor=new live.tomato.common.Actor(customer,"CUSTOMER");
-        var order=new live.tomato.order.OrderService.Create(shop,new live.tomato.restaurant.CatalogController.Place("Door",20.1,20.1),
+        var order=new live.tomato.order.OrderService.Create(shop,new live.tomato.common.Place("Door",20.1,20.1),
             List.of(new live.tomato.order.OrderService.Line(item,1)));
         var start=new java.util.concurrent.CountDownLatch(1);
         try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
@@ -706,8 +758,9 @@ class PlatformTest {
             """).param(next).query(Boolean.class).single()).isTrue();
     }
 
-    @Test void openApiRetainsExistingOperationsAndRequiredHeaders() {
+    @Test void openApiRetainsExistingOperationsAndRequiredHeaders() throws Exception {
         var document=http.getForObject("/v3/api-docs",tools.jackson.databind.JsonNode.class);
+        java.nio.file.Files.writeString(java.nio.file.Path.of("target","openapi.json"),document.toString());
         var paths=document.path("paths");
         assertThat(document.at("/security/0").has("bearer")).isTrue();
         assertThat(document.at("/components/securitySchemes/webhookSignature/name").asText()).isEqualTo("X-Signature");
@@ -1020,7 +1073,7 @@ class PlatformTest {
             new HttpEntity<>(headers),String.class).getBody()).isEqualTo("[]");
         var actor=new live.tomato.common.Actor(UUID.fromString(customer.path("id").asText()),"CUSTOMER");
         var cart=new live.tomato.order.OrderService.Create(UUID.fromString(otherShop.path("id").asText()),
-            new live.tomato.restaurant.CatalogController.Place("Test",62.0,40.0),
+            new live.tomato.common.Place("Test",62.0,40.0),
             List.of(new live.tomato.order.OrderService.Line(UUID.fromString(otherShop.path("item_id").asText()),1)));
         org.assertj.core.api.Assertions.assertThatThrownBy(()->orders.create(actor,"mixed",cart)).hasMessageContaining("409");
         UUID local=fixtureReady(UUID.fromString(shop.path("id").asText()),UUID.fromString(first.at("/customers/1/id").asText()));
@@ -1063,7 +1116,7 @@ class PlatformTest {
         db.sql("insert into restaurants values(?,'Shop',63,40,true)").param(shop).update();
         db.sql("insert into menu_items values(?,?,'Meal',234)").params(item,shop).update();
         var actor=new live.tomato.common.Actor(fixtureAccount("CUSTOMER"),"CUSTOMER");
-        var cart=new live.tomato.order.OrderService.Create(shop,new live.tomato.restaurant.CatalogController.Place("Private destination",63.0,40.0),
+        var cart=new live.tomato.order.OrderService.Create(shop,new live.tomato.common.Place("Private destination",63.0,40.0),
             List.of(new live.tomato.order.OrderService.Line(item,1)));
         var placed=orders.create(actor,"privacy",cart);
         assertThat(db.sql("select payload from order_keys where order_id=?").param(placed.id()).query(String.class).single())

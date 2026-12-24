@@ -8,7 +8,7 @@ import live.tomato.auth.*;
 import live.tomato.common.Actor;
 import live.tomato.dispatch.DispatchService;
 import live.tomato.order.OrderService;
-import live.tomato.restaurant.CatalogController.Place;
+import live.tomato.common.Place;
 import live.tomato.rider.Locations;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
