@@ -23,11 +23,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 @Testcontainers
+@org.junit.jupiter.api.parallel.Isolated
 class RecoveryTest {
-    @Container static PostgreSQLContainer<?> pg=new PostgreSQLContainer<>("postgres:16-alpine");
+    @Container static PostgreSQLContainer<?> pg=new PostgreSQLContainer<>(TestServices.POSTGRES);
     @Container static GenericContainer<?> redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-    @Container static RabbitMQContainer rabbit=new RabbitMQContainer("rabbitmq:3.13-management-alpine");
-    final String secret=Base64.getEncoder().encodeToString(UUID.randomUUID().toString().getBytes());
+    @Container static RabbitMQContainer rabbit=new RabbitMQContainer(TestServices.RABBIT);
+    final String secret=TestServices.secret();
 
     private ConfigurableApplicationContext start(String database,int cache) {
         var app=new SpringApplication(TomatoApplication.class);
@@ -38,7 +39,7 @@ class RecoveryTest {
                 Map.entry("spring.datasource.url",database),Map.entry("spring.datasource.username",pg.getUsername()),
                 Map.entry("spring.datasource.password",pg.getPassword()),Map.entry("spring.datasource.hikari.maximum-pool-size",10),
                 Map.entry("spring.datasource.hikari.connection-init-sql","set lock_timeout='500ms'"),
-                Map.entry("spring.data.redis.url","redis://"+redis.getHost()+":"+redis.getMappedPort(6379)+"/"+cache),
+                Map.entry("spring.data.redis.url",TestServices.redisUrl(redis)+"/"+cache),
                 Map.entry("spring.rabbitmq.addresses",rabbit.getAmqpUrl()),Map.entry("tomato.jwt-secret",secret),
                 Map.entry("tomato.webhook-secret",secret),Map.entry("tomato.bootstrap-admin",false),
                 Map.entry("GROQ_API_KEY",""),Map.entry("OPENAI_API_KEY","")))));

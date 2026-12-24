@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 // Opt in with -Dtest=LocalPerformanceBenchmark. All services and identities are disposable.
 @Testcontainers
+@org.springframework.test.context.ActiveProfiles("test")
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
 class LocalPerformanceBenchmark {
     @Container static PostgreSQLContainer<?> pg=new PostgreSQLContainer<>("postgres:16-alpine")
@@ -47,6 +48,42 @@ class LocalPerformanceBenchmark {
     @Autowired StringRedisTemplate redis;
     @Autowired DispatchService dispatch;
     @Autowired OrderService orders;
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="dispatch.trials",matches="true")
+    void fiveDispatchTrials() throws Exception {
+        var folder=Files.createTempDirectory(Files.createDirectories(Path.of("target","measurements")),"trials-");
+        var script=Path.of("simulator","run.py").toAbsolutePath();
+        var failed=new ArrayList<Integer>();
+        for(int trial=1;trial<=5;trial++) {
+            var since=db.sql("select clock_timestamp()").query(java.time.OffsetDateTime.class).single();
+            var command=new ProcessBuilder("python","-B","-u",script.toString(),"--url","http://127.0.0.1:"+port,
+                "--keep-alive","--riders","100","--restaurants","10","--customers","100","--daily-target","21600",
+                "--average-seconds","4","--peak-multiplier","10","--peak-seconds","120","--peak-issue-seconds","90",
+                "--order-workers","48","--wait-for-offers","--timeout","90");
+            command.environment().put("PAYMENT_WEBHOOK_SECRET",secret);
+            try {
+                run(command,folder,"trial-"+trial);
+            } catch(AssertionError failure) {
+                failed.add(trial);
+            }
+            // Each run has exactly one warm-up order before its measured peak.
+            var counts=db.sql("""
+                with peak as (select id,status from orders where created_at>=? order by created_at,id offset 1)
+                select count(*) created,count(a.order_id) assigned,count(distinct a.rider_id) riders,
+                    count(*) filter(where p.status='DELIVERED' and a.completed_at is not null) delivered,
+                    count(f.order_id) failures,count(b.order_id) backlog
+                from peak p left join assignments a on a.order_id=p.id
+                left join failed_dispatch_jobs f on f.order_id=p.id left join outbox b on b.order_id=p.id
+                """).param(since).query().singleRow();
+            System.out.println("TRIAL "+trial+" "+counts);
+            Files.writeString(folder.resolve("database-"+trial+".json"),new tools.jackson.databind.ObjectMapper().writeValueAsString(counts));
+            if(!counts.get("created").equals(300L) || !counts.get("assigned").equals(300L)
+                    || !counts.get("delivered").equals(300L) || !counts.get("failures").equals(0L)
+                    || !counts.get("backlog").equals(0L)) failed.add(trial);
+        }
+        assertThat(failed).as("Failed dispatch trials").isEmpty();
+    }
 
     @Test void localWorkloads() throws Exception {
         db.sql("create extension if not exists pg_stat_statements").update();

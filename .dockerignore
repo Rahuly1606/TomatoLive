@@ -1,4 +1,9 @@
-target
-.git
-.env
-reports
+**
+!Dockerfile
+!pom.xml
+!src/
+!src/main/
+!src/main/**
+!deploy/
+!deploy/Dockerfile
+!deploy/start.sh

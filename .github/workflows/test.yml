@@ -1,14 +1,129 @@
 name: Backend verification
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      dispatch_trials:
+        description: Run five 300-order dispatch trials
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stack: compose
+            parity: false
+            seed: 67061
+          - stack: hosted
+            parity: true
+            seed: 67062
+    name: Verify ${{ matrix.stack }} dependencies
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - run: mvn -B -ntp verify
-      - run: docker build -t tomato-live:ci .
+          overwrite-settings: false
+      - name: Check workflows and startup script
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/workflows/*.yml
+          bash -n deploy/start.sh
+      - name: Test the simulator in both interpreter modes
+        run: |
+          python3 -B -m unittest discover -s simulator
+          python3 -B -O -m unittest discover -s simulator
+      - name: Verify migrations, contracts, recovery and shuffled regressions
+        env:
+          BOOTSTRAP_ADMIN: 'true'
+          GROQ_API_KEY: dummy-disabled
+          OPENAI_API_KEY: dummy-disabled
+        run: |
+          mvn -B -ntp verify -Dtomato.test.parity=${{ matrix.parity }} \
+            -Djava.net.preferIPv6Addresses=${{ matrix.parity }} \
+            -Djunit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer\$Random \
+            -Djunit.jupiter.execution.order.random.seed=${{ matrix.seed }}
+
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            file: Dockerfile
+          - image: bundled
+            file: deploy/Dockerfile
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build and exercise an isolated delivery
+        run: |
+          docker build --pull -f ${{ matrix.file }} -t tomato-phase6:${{ matrix.image }} .
+          python3 -B ci/smoke.py ${{ matrix.image }}
+      - name: Record image ID and CycloneDX inventory
+        run: |
+          mkdir -p target/evidence
+          docker image inspect --format '{{.Id}}' tomato-phase6:${{ matrix.image }} > target/evidence/image-id.txt
+          docker save -o target/image.tar tomato-phase6:${{ matrix.image }}
+          docker run --rm -v "$PWD/target:/work" aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --timeout 12m --input /work/image.tar --format cyclonedx --output /work/evidence/sbom.json
+      - name: Block critical advisories with available fixes
+        run: |
+          docker run --rm -v "$PWD/target/evidence:/evidence:ro" aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            sbom --timeout 8m --severity CRITICAL --ignore-unfixed --exit-code 1 /evidence/sbom.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: inventory-${{ matrix.image }}-${{ github.sha }}
+          path: target/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  dispatch:
+    if: github.event_name == 'workflow_dispatch' && inputs.dispatch_trials
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          overwrite-settings: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r ci/requirements.txt
+      - run: mvn -B -ntp "-Ddispatch.trials=true" "-Dtest=LocalPerformanceBenchmark#fiveDispatchTrials" test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dispatch-${{ github.sha }}
+          path: target/measurements/trials-*/**/*.json
+          retention-days: 14

@@ -2,15 +2,32 @@
 
 For the hosted service, start with `python simulator/review.py --live --check-only`. It sends public GET requests and validates the documented paths, methods, required headers and tracking media type. A passing result establishes reachability and interface coverage. To check behavior, follow the [four-order walkthrough](README.md#terminal-or-ai-agent).
 
-For timed dispatch, see the [latest measured build and full results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
+For timed dispatch, see the [five local Phase 6 trials](docs/phase6-dispatch.md) and [earlier Render results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
 
 See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, order listing and SSE measurements and reproduction steps.
 
 ## Recovery and contract checks
 
-Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a disposable database to a new name, starts the production profile with an empty Redis namespace and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata, protocol errors, broker failure and malformed messages. No real provider credentials are required.
+Run `mvn -B -ntp verify` with Docker. `RecoveryTest` restores a disposable database to a new name, starts the production profile with an empty Redis namespace and verifies the 37 production operations, session continuity, order replay, payment state, active assignments and resumed dispatch. It holds a database lock through listener retries and replays a parked incident twice. `PlatformTest` checks 39 evaluation operations, security metadata and protocol errors. `InfrastructureTest` runs the broker, database and Redis disruptions, malformed deliveries and quota scenarios in a separate disposable stack. No real provider credentials are required.
 
 Run `python -B simulator/test_simulation_checks.py` and `python -B -O simulator/test_simulation_checks.py` to check that optimization cannot remove acceptance checks. Missing audit counters fail the run.
+
+## Test isolation and CI
+
+The [verification workflow](.github/workflows/test.yml) runs two shuffled suites. One uses PostgreSQL 16 and RabbitMQ 3.13 for existing Compose compatibility. The other exercises PostgreSQL 17 and RabbitMQ 4 with IPv6 preferred. Both use Redis 7. The bundled and standalone image smoke tests use RabbitMQ 4. The Compose compatibility run does not require upgrading an existing broker volume.
+
+Run `mvn -B -ntp verify` with JDK 21 and Docker. Add `-Dtomato.test.parity=true -Djava.net.preferIPv6Addresses=true` for the second configuration. The workflow sets a reproducible random test order for each job. Platform and infrastructure tests run serially within their own Spring contexts and override provider keys and bootstrap settings. A mock HTTP client fails verification if the backend attempts a support provider request. The tests still need Docker and access to uncached build dependencies.
+
+Each image job builds one pinned base-image chain, records the local image ID and starts a disposable application on a random loopback port. Run these steps from the repository root to reproduce the checks. Python 3.10 or newer is required.
+
+```sh
+docker build -t tomato-phase6:api .
+python -B ci/smoke.py api
+docker build -f deploy/Dockerfile -t tomato-phase6:bundled .
+python -B ci/smoke.py bundled
+```
+
+Smoke checks require readiness, the evaluation API and a signed synthetic order through delivery with tracking. CI generates a CycloneDX inventory from the tested image archive and fails on critical advisories with a known fix. Inspect inventory artifacts and advisory output before a release. Inventory retention is 14 days. Base image digests identify the starting layers. Alpine package upgrades and runtime test service tags can still change. Review automated dependency updates and refresh the inline CI tool digests alongside version changes. This workflow builds and verifies locally on the runner. Hosting provider deployment settings remain separate.
 
 ## Customer smoke test
 
