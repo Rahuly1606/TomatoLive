@@ -23,13 +23,22 @@ class SecurityConfiguration {
         return new SecretKeySpec(key,"HmacSHA256");
     }
     @Bean JwtEncoder encoder(SecretKey key) { return new NimbusJwtEncoder(new ImmutableSecret<>(key)); }
-    @Bean JwtDecoder decoder(SecretKey key, JdbcClient db) {
+    @Bean JwtDecoder decoder(SecretKey key, JdbcClient db,org.springframework.core.env.Environment env) {
+        boolean evaluation=env.getProperty("tomato.eval-enabled",Boolean.class,false) && !env.matchesProfiles("production");
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key).build();
         OAuth2TokenValidator<Jwt> active = jwt -> {
+            UUID session,subject;
+            try {
+                session=UUID.fromString(Objects.requireNonNull(jwt.getClaimAsString("sid")));
+                subject=UUID.fromString(Objects.requireNonNull(jwt.getSubject()));
+            } catch(IllegalArgumentException | NullPointerException invalid) {
+                return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token"));
+            }
             boolean valid = db.sql("""
                 select exists(select 1 from sessions s join accounts a on a.id=s.account_id
-                 where s.id=? and a.id=? and a.enabled and s.expires_at>now() and a.role=?)
-                """).params(UUID.fromString(jwt.getClaimAsString("sid")), UUID.fromString(jwt.getSubject()),jwt.getClaimAsString("scope"))
+                 where s.id=? and a.id=? and a.enabled and s.expires_at>now() and a.role=?
+                   and (a.evaluation_run is null or (? and a.created_at+interval '48 hours'>now())))
+                """).params(session,subject,Objects.toString(jwt.getClaimAsString("scope"),""),evaluation)
                 .query(Boolean.class).single();
             return valid ? OAuth2TokenValidatorResult.success() : OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token"));
         };

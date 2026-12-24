@@ -34,7 +34,8 @@ class RateLimit extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
         String path=req.getRequestURI();
         boolean auth=path.startsWith("/api/auth/"), eval=path.equals("/api/eval/actors");
-        String group=auth?"auth":eval?"eval":"api";
+        boolean webhook=path.equals("/api/payments/webhook");
+        String group=auth?"auth":eval?"eval":webhook?"webhook":"api";
         Long count;
         try {
             count=redis.execute(COUNT,List.of("limit:"+group+":"+req.getRemoteAddr()));
@@ -46,7 +47,7 @@ class RateLimit extends OncePerRequestFilter {
             retry(req,res,HttpStatus.SERVICE_UNAVAILABLE,"3","Request service temporarily unavailable");
             return;
         }
-        if(count!=null && count>(auth?60:eval?4:30000)) {
+        if(count!=null && count>(auth?60:eval?4:webhook?1200:30000)) {
             retry(req,res,HttpStatus.TOO_MANY_REQUESTS,"60","Request limit reached");
             return;
         }

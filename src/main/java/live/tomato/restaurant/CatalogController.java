@@ -30,12 +30,19 @@ public class CatalogController {
         db.sql("insert into menu_items values(?,?,?,?)").params(id,a.id(),i.name,i.price).update();
         return id;
     }
-    @GetMapping("/restaurants") List<Map<String,Object>> restaurants(@RequestParam(defaultValue="0") int page) {
-        return db.sql("select r.*,a.name from restaurants r join accounts a using(id) where r.available and a.enabled order by r.id limit 100 offset ?")
-            .param(Math.max(0L,page)*100).query().listOfRows();
+    @GetMapping("/restaurants") List<Map<String,Object>> restaurants(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") int page) {
+        return db.sql("""
+            select r.*,a.name from restaurants r join accounts a using(id) where r.available and a.enabled
+            and a.evaluation_run is not distinct from (select evaluation_run from accounts where id=?)
+            order by r.id limit 100 offset ?
+            """).params(Actor.from(jwt).id(),Math.max(0L,page)*100).query().listOfRows();
     }
-    @GetMapping("/restaurants/{id}/menu") List<Map<String,Object>> menu(@PathVariable UUID id,@RequestParam(defaultValue="0") int page) {
-        return db.sql("select id,name,price from menu_items where restaurant_id=? order by id limit 100 offset ?").params(id,Math.max(0L,page)*100).query().listOfRows();
+    @GetMapping("/restaurants/{id}/menu") List<Map<String,Object>> menu(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@RequestParam(defaultValue="0") int page) {
+        return db.sql("""
+            select m.id,m.name,m.price from menu_items m join accounts a on a.id=m.restaurant_id
+            where m.restaurant_id=? and a.evaluation_run is not distinct from (select evaluation_run from accounts where id=?)
+            order by m.id limit 100 offset ?
+            """).params(id,Actor.from(jwt).id(),Math.max(0L,page)*100).query().listOfRows();
     }
     @PostMapping("/me/addresses") UUID address(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Place p) {
         Actor a=Actor.from(jwt); a.require("CUSTOMER");

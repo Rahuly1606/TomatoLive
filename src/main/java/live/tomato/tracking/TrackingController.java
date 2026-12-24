@@ -3,6 +3,9 @@ import java.util.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.web.context.request.async.*;
+import org.springframework.web.context.request.NativeWebRequest;
 import live.tomato.common.Actor;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,11 +29,27 @@ class TrackingController {
     }
 
     @GetMapping(value="/api/orders/{id}/track",produces="text/event-stream")
-    ResponseEntity<StreamingResponseBody> stream(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id, jakarta.servlet.http.HttpServletResponse response) {
+    ResponseEntity<StreamingResponseBody> stream(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,
+            jakarta.servlet.http.HttpServletRequest request,jakarta.servlet.http.HttpServletResponse response) {
         Actor actor=Actor.from(jwt);
-        var first=tracking.snapshot(actor,id);
+        actor.require("CUSTOMER");
+        if(!slots.tryAcquire()) return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(out->event(response,out,"retry_later",Map.of("retry_seconds",5)));
+        var released=new AtomicBoolean();
+        Runnable release=()->{ if(released.compareAndSet(false,true)) slots.release(); };
+        TrackingService.Snapshot first;
+        try {
+            first=tracking.snapshot(actor,id);
+            WebAsyncUtils.getAsyncManager(request).registerCallableInterceptor(this,new CallableProcessingInterceptor() {
+                @Override public <T> void afterCompletion(NativeWebRequest req,java.util.concurrent.Callable<T> task) {
+                    release.run();
+                }
+            });
+        } catch(RuntimeException failure) {
+            release.run();
+            throw failure;
+        }
         StreamingResponseBody body=out->{
-            if(!slots.tryAcquire()) { event(response,out,"retry_later",Map.of("retry_seconds",5)); return; }
             try {
                 var current=first;
                 TrackingService.Snapshot previous=null;
@@ -60,7 +79,7 @@ class TrackingController {
                     }
                     current=tracking.snapshot(actor,id);
                 }
-            } finally { slots.release(); }
+            } finally { release.run(); }
         };
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering","no").body(body);
     }

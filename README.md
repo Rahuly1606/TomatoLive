@@ -109,6 +109,8 @@ Use **POST `/api/eval/actors` → Try it out → Execute** in Swagger. No prior 
 
 These are fresh authenticated sessions. No shared password is required. Keep the response private. Save `restaurants[0].id`, `restaurants[0].item_id` and `riders[0].id` for the walkthrough. In **Authorize**, paste the token alone. Swagger adds `Bearer`. Use **Logout** in the authorization dialog before switching roles. Access tokens last 15 minutes. Exchange `{"refresh_token":"<refresh_token>"}` at `POST /api/auth/refresh` for a new pair.
 
+Create all participants for one scenario in the same actor request. Each batch has an isolated restaurant catalog, checkout and rider pool. A customer can report on orders in that batch. A mixed or unknown order list returns 404. Other roles receive 403. Personal order details, tracking and support still require individual authorization. Evaluation access ends 48 hours after account creation even if tokens are rotated. Regular password accounts use a separate shared catalog and 14-day refresh sessions. The production profile disables actor setup, evaluation reports and synthetic authentication.
+
 For an **admin review on a local stack**, set `BOOTSTRAP_ADMIN=true`, a new `ADMIN_EMAIL` and a unique `ADMIN_PASSWORD` (16 or more characters, at most 72 UTF-8 bytes) in your private `.env` before starting Compose. Sign in with `POST /api/auth/login` using `email` and `password`. Disable bootstrap after setup. This creates an admin only when the account does not already exist. Public actor generation never grants admin privileges.
 
 ## Local demo
@@ -171,7 +173,7 @@ On Linux, add `--user "$(id -u):$(id -g)"` immediately after `docker run` on the
 | G2 simulator | `python simulator/run.py --orders 200 --riders 100 --restaurants 10 --customers 100 --timeout 420` | 200 deliveries with a pool of 100 moving riders |
 | Java regression tests | `mvn -B -ntp verify` | Maven runs tests against disposable Testcontainers services. This path requires Java 21, Maven 3.9+ and Docker. |
 
-Run simulations one at a time. Wait at least 60 seconds between runs in the same area so previous riders go offline. The image build skips the Java test suite. Use the Maven command above to run it separately.
+Run simulations separately for comparable timing. Batches share infrastructure and IP quotas. The image build skips the Java test suite. Use the Maven command above to run it separately.
 
 ### Stop, restart and troubleshoot
 
@@ -229,7 +231,7 @@ Switch to the restaurant token. Call `POST /api/orders/{id}/status` twice, first
 ### 4. Rider collects and delivers
 
 1. With the rider token, POST to `/api/riders/{id}/location` using the rider ID and `{"latitude":16.5062,"longitude":80.648,"timestamp":"<current UTC time in ISO 8601>"}`. Generate a fresh timestamp with `python -c "from datetime import datetime,timezone; print(datetime.now(timezone.utc).isoformat())"`. Repeat every five seconds. GPS expires after 60 seconds.
-2. GET `/api/riders/{id}/offers`. Match the order ID and POST to `/api/riders/{id}/offers/{offerId}/accept` before the 30-second deadline. A busy demo may offer the job to another nearby eligible rider.
+2. GET `/api/riders/{id}/offers`. Match the order ID and POST to `/api/riders/{id}/offers/{offerId}/accept` before the 30-second deadline. Another eligible rider in the same batch may receive the offer first.
 3. Start the customer stream below in a second terminal. As the assigned rider, POST `{"status":"PICKED_UP"}` to `/api/orders/{id}/status`. Send changing coordinates toward the destination, then POST `{"status":"DELIVERED"}`.
 4. As the customer, GET `/api/orders/{id}` and confirm `DELIVERED`, `SUCCEEDED` and the assigned `rider_id`.
 
@@ -295,11 +297,11 @@ In a POSIX shell set `CUSTOMER_TOKEN` and `ORDER_ID` from the walkthrough. Repla
 curl -N -H "Authorization: Bearer $CUSTOMER_TOKEN" "http://localhost:8080/api/orders/$ORDER_ID/track"
 ```
 
-Every connection receives an authorized snapshot. The server samples current state every two seconds and sends changes and heartbeats. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
+An admitted stream starts with an authorized snapshot. At 2,000 concurrent streams per instance, customers receive a `retry_later` event and should wait five seconds before reconnecting. The server samples current state every two seconds and sends changes and heartbeats. Reconnect after stream closure for a fresh snapshot. Rapid intermediate transitions are available in the order history. Streams end on delivery, cancellation or token expiry. The ETA uses Haversine distance and handling allowances. Stale assigned-rider GPS produces an unavailable ETA.
 
-POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/support/ask`. The model selects a read-only lookup. The server formats facts from the authenticated order snapshot. The supported tool names are `order_status`, `rider_status`, `rider_location`, `eta`, `delay` and `payment`. [Groq](https://console.groq.com/docs/tool-use/overview) takes precedence when configured. Otherwise the backend can use [OpenAI](https://developers.openai.com/api/docs/guides/function-calling). A missing key, failed request or unsupported tool returns the local summary. Keep personal information out of the question because it goes to the configured provider.
+POST `{"order_id":"<UUID>","question":"Why is my order delayed?"}` to `/api/support/ask`. The model selects a read-only lookup. The server formats facts from the authenticated order snapshot. The supported tool names are `order_status`, `rider_status`, `rider_location`, `eta`, `delay` and `payment`. [Groq](https://console.groq.com/docs/tool-use/overview) takes precedence when configured. Otherwise the backend can use [OpenAI](https://developers.openai.com/api/docs/guides/function-calling). Only matching words from a fixed English vocabulary are sent for tool selection. Keep questions free of personal information. Missing keywords, unavailable providers or exhausted budgets trigger a local lookup. Unusual phrasing and other languages can yield a general summary.
 
-Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stack. This creates one paid delivery, checks support mode, moves the rider, verifies a decreasing ETA and confirms completion. Use a separate test area or wait 60 seconds after other runs so their riders' GPS entries expire.
+Run `python simulator/run.py --verify-tracking` on a fresh local evaluation stack. This creates one paid delivery, checks support mode, moves the rider, verifies a decreasing ETA and confirms completion.
 
 ### Questions for a support review
 

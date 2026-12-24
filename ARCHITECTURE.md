@@ -25,6 +25,10 @@ The [support controller](src/main/java/live/tomato/support/SupportController.jav
 
 ## Design trade-offs
 
+V10 isolates actor batches with a server-generated UUID on accounts. Normal accounts have a null run. Discovery, menu reads, checkout and dispatch match the restaurant's run using null-safe comparisons. Reports authorize the complete order set against the authenticated customer's identity or batch before aggregation. This does not broaden customer access to individual orders.
+
+Redis still expires each GPS hash 60 seconds after the device timestamp. Every five seconds a maintenance task scans a page of the GEO index, with a requested count of 256. A Lua script checks the hash and removes stale members atomically with respect to pings. Physical removal can lag freshness expiry by a scan cycle, especially for large fleets or during Redis outages.
+
 | Decision | Benefit | Cost or failure mode |
 |---|---|---|
 | One Spring Boot application with separate HTTP and RabbitMQ workers | A single build can run the entire lifecycle. An HTTP request never waits for rider selection. | The API, tracking and workers compete for CPU and database connections. Independent scaling would require separating these roles. |

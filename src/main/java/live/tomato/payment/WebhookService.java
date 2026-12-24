@@ -56,7 +56,7 @@ public class WebhookService {
         if(total!=amount.longValue()) throw new ResponseStatusException(CONFLICT,"Payment amount mismatch");
         boolean inserted=db.sql("""
             with received as (
-                insert into webhook_events(id,order_id,payload) values(?,?,cast(? as jsonb))
+                insert into webhook_events(id,order_id,payload) values(?,?,replay_fingerprint(?::jsonb))
                 on conflict do nothing returning id,order_id
             ), applied as (
                 update payments p set status=?,event_id=r.id from received r
@@ -66,7 +66,8 @@ public class WebhookService {
             """).params(id,order,event.toString(),type.equals("payment.succeeded")?"SUCCEEDED":"FAILED")
             .query(Boolean.class).single();
         if(!inserted) {
-            if(!db.sql("select payload=cast(? as jsonb) from webhook_events where id=?").params(event.toString(),id).query(Boolean.class).single())
+            if(!db.sql("select payload in (?::jsonb,replay_fingerprint(?::jsonb)) from webhook_events where id=?")
+                    .params(event.toString(),event.toString(),id).query(Boolean.class).single())
                 throw new ResponseStatusException(CONFLICT,"Event identifier reused");
             return;
         }

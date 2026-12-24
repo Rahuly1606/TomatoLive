@@ -64,6 +64,16 @@ Flyway applies the schema on startup. This switches databases without copying ex
 6. Back up PostgreSQL and broker data and test restore. Keep the JWT key and webhook secret in the recovery plan. Changing the JWT key invalidates outstanding tokens. Roll out compatible migrations before mixed-version application instances serve traffic.
 7. Assign an operator to review failed jobs and unfinished orders. Follow [operator recovery](#operator-recovery) after upgrading all API and worker replicas. Before enabling V9 relays, drain and stop older workers. Older retry writers cannot clear an in-flight claim. Allow 30 seconds for abandoned claims to become eligible again, plus polling and processing time. Include index creation on assignments in the migration maintenance budget.
 
+### Isolation and request budgets
+
+Use dedicated synthetic infrastructure for evaluation. Drain older replicas before V10 and avoid mixed writers. Older binaries do not enforce run boundaries or understand fingerprint-only retries. Rehearse restore before rollout. Do not reuse evaluation signing keys or databases in production. Disable evaluation before releasing and verify the production OpenAPI document omits both evaluation paths.
+
+Limit incoming bodies at the proxy as well as the application's 128 KiB request-body limit. Oversized MVC bodies return 413, including chunked webhook requests. Configure upload timeouts at ingress. Per-peer Redis windows allow 60 authentication calls, four actor calls, 1,200 payment callbacks and 30,000 other API calls per minute in separate buckets. Monitor 429s and retry callbacks with the original event ID and a fresh signature.
+
+Provider selection allows eight simultaneous calls per instance. Redis budgets allow 12 reservations per customer and 120 across the shared deployment per minute. Clients still receive local answers under pressure. Keep provider keys unset for entirely local support.
+
+Evaluation access expiration does not delete data. At the end of an evaluation, retire its dedicated data stores and snapshots under the agreed retention policy. Production operators must define retention for source orders, old replay payloads, event IDs, fingerprints, audit data and backups. Expiring replay records changes deduplication guarantees.
+
 ### Operator recovery
 
 Use an admin bearer token. Inspect `GET /api/admin/failed-jobs`, `GET /api/admin/attempts`, `GET /api/orders/{id}` and `GET /api/admin/orders/{id}/delay`. The failed-jobs list shows unresolved incidents. A queue failure or expired search window produces a DISPATCH_FAILURE delay and customer notification. The next eligible search after 900 seconds escalates by default. A pending offer retains its own deadline. The window also applies to existing READY work after upgrade.

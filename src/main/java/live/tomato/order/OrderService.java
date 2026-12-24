@@ -28,12 +28,12 @@ public class OrderService {
         if(!key.matches("[A-Za-z0-9._:-]{1,128}")) throw new ResponseStatusException(BAD_REQUEST,"Invalid idempotency key");
         UUID id=UUID.randomUUID();
         String payload=json.writeValueAsString(request);
-        int inserted=db.sql("insert into order_keys values(?,?,?,?) on conflict do nothing").params(a.id(),key,payload,id).update();
+        int inserted=db.sql("insert into order_keys values(?,?,replay_fingerprint(?::jsonb)::text,?) on conflict do nothing").params(a.id(),key,payload,id).update();
         if(inserted==0) {
             return db.sql("""
                 select o.id,'PLACED' as status,o.total from orders o join order_keys k on k.order_id=o.id
-                where k.customer_id=? and k.request_key=? and cast(k.payload as jsonb)=cast(? as jsonb)
-                """).params(a.id(),key,payload).query(Created.class).optional()
+                where k.customer_id=? and k.request_key=? and k.payload::jsonb in (?::jsonb,replay_fingerprint(?::jsonb))
+                """).params(a.id(),key,payload,payload).query(Created.class).optional()
                 .orElseThrow(()->new ResponseStatusException(CONFLICT,"Key already used with different order data"));
         }
         // Keep request order so duplicate and missing items fail in the same order as submitted.
@@ -42,8 +42,10 @@ public class OrderService {
             from restaurants r join accounts a on a.id=r.id
             cross join jsonb_array_elements(cast(? as jsonb)->'items') with ordinality as line(item,position)
             left join menu_items m on m.restaurant_id=r.id and m.id=cast(line.item->>'item_id' as uuid)
-            where r.id=? and r.available and a.enabled order by line.position for share of a
-            """).params(payload,request.restaurant_id).query((rs,n)->new MenuRow(rs.getDouble(1),rs.getDouble(2),
+            where r.id=? and r.available and a.enabled
+              and a.evaluation_run is not distinct from (select evaluation_run from accounts where id=?)
+            order by line.position for share of a
+            """).params(payload,request.restaurant_id,a.id()).query((rs,n)->new MenuRow(rs.getDouble(1),rs.getDouble(2),
                 rs.getObject(3,UUID.class),rs.getString(4),rs.getLong(5))).list();
         if(menu.isEmpty()) throw new ResponseStatusException(CONFLICT,"Restaurant unavailable");
         var restaurant=menu.getFirst();

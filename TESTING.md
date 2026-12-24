@@ -87,6 +87,10 @@ For tests alone, run `mvn -B -ntp test`. Testcontainers creates disposable Postg
 | WebhookServiceTest | Exact raw bytes, invalid MAC, timestamp windows, malformed signature |
 | SupportControllerTest | Tool routing, provider outage, ownership checks and exclusion of model-generated delivery facts |
 | TrackingServiceTest | Haversine units and zero distance |
+| AdminBootstrapTest | Invalid administrative emails, blank passwords and UTF-8 byte limits |
+| TrackingAdmissionTest | Stream saturation before order lookup and permit release on authorization failure |
+
+Phase 3 also exercises cross-batch reports, menus, checkout and dispatch, synthetic session expiry, UTF-8 login limits, fixed-size and chunked webhook requests, separate webhook quotas, replay across the V10 transition and stale GEO cleanup in PlatformTest. SupportControllerTest checks keyword filtering and local fallback when the provider budget is exhausted. Model calls use mocks. A successful suite does not measure provider availability or ingress limits.
 
 The cross-order race deliberately creates two pending offers for a single-capacity rider. Both transactions can enter the service concurrently. The test requires exactly one commit. The expiry test advances a persisted offer deadline, while the simulator also leaves an actual offer unanswered for 30 seconds.
 
@@ -110,7 +114,7 @@ The timestamped JSON in `reports/` gives scheduled arrivals, creations and compl
 
 The runner uses 100 riders with capacity two, five-second GPS cycles, three-second offer polling cycles, ten restaurants and 100 customers by default. It exercises idempotent requests, signed payments, the restaurant lifecycle, asynchronous dispatch, duplicate acceptance protection and sampled SSE snapshots. Restaurant preparation and rider travel are accelerated. Run results characterize short-window service throughput with this actor mix. A full-day endurance test, long-lived tracking connections and representative pickup and travel durations require separate workloads.
 
-For container telemetry on Windows, run `./simulator/sample-resources.ps1` from the project root in a second shell during actor setup. It writes timestamped Docker CPU and memory readings to `reports/resources-*.csv`. Compare samples within the JSON stage timestamps to exclude actor provisioning. Back-to-back runs at the same coordinates can briefly dispatch to previous riders until their last GPS updates expire.
+For container telemetry on Windows, run `./simulator/sample-resources.ps1` from the project root in a second shell during actor setup. It writes timestamped Docker CPU and memory readings to `reports/resources-*.csv`. Compare samples within the JSON stage timestamps to exclude actor provisioning. Separate evaluation batches use distinct rider pools even at the same coordinates.
 
 ### Timed rider assignment
 

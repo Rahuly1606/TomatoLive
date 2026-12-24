@@ -20,7 +20,10 @@ public class AuthService {
     private final JwtEncoder encoder;
     private final SecureRandom random = new SecureRandom();
     private final String dummyHash;
-    AuthService(Accounts accounts, JdbcClient db, BCryptPasswordEncoder passwords, JwtEncoder encoder) {
+    private final boolean evaluation;
+    AuthService(Accounts accounts, JdbcClient db, BCryptPasswordEncoder passwords, JwtEncoder encoder,
+                org.springframework.core.env.Environment env) {
+        this.evaluation=env.getProperty("tomato.eval-enabled",Boolean.class,false) && !env.matchesProfiles("production");
         this.accounts=accounts;
         this.db=db;
         this.passwords=passwords;
@@ -39,12 +42,19 @@ public class AuthService {
     private static final String SESSION_ONLY="!session-only";
     @Transactional
     public Tokens createEvaluationSession(Account.Role role) {
-        if(role==Account.Role.ADMIN) throw new ResponseStatusException(FORBIDDEN);
-        return issue(accounts.saveAndFlush(new Account(UUID.randomUUID()+"@example.invalid",
-            "Evaluation "+role,SESSION_ONLY,role)));
+        return createEvaluationSession(role,UUID.randomUUID());
+    }
+    @Transactional
+    public Tokens createEvaluationSession(Account.Role role,UUID run) {
+        if(!evaluation || role==Account.Role.ADMIN) throw new ResponseStatusException(FORBIDDEN);
+        Account account=new Account(UUID.randomUUID()+"@example.invalid","Evaluation "+role,SESSION_ONLY,role);
+        account.evaluationRun=Objects.requireNonNull(run);
+        return issue(accounts.saveAndFlush(account));
     }
     @Transactional
     public Tokens login(String email,String password) {
+        if(password.getBytes(StandardCharsets.UTF_8).length>72)
+            throw new ResponseStatusException(UNAUTHORIZED,"Invalid credentials");
         Account a=accounts.findByEmail(email.toLowerCase(Locale.ROOT)).orElse(null);
         boolean canLogin=a!=null && !SESSION_ONLY.equals(a.passwordHash);
         // Recheck after BCrypt and hold the account lock through session insertion.
@@ -61,8 +71,9 @@ public class AuthService {
         String digest=hash(token);
         UUID account=db.sql("""
             select a.id from accounts a join sessions s on s.account_id=a.id
-            where s.refresh_hash=? and a.enabled and s.expires_at>clock_timestamp() for share of a
-            """).param(digest).query(UUID.class).optional()
+            where s.refresh_hash=? and a.enabled and s.expires_at>clock_timestamp()
+              and (a.evaluation_run is null or (? and a.created_at+interval '48 hours'>clock_timestamp())) for share of a
+            """).params(digest,evaluation).query(UUID.class).optional()
             .orElseThrow(()->new ResponseStatusException(UNAUTHORIZED,"Invalid refresh token"));
         if(db.sql("delete from sessions where refresh_hash=? and account_id=? and expires_at>clock_timestamp()")
                 .params(digest,account).update()!=1)
@@ -74,7 +85,11 @@ public class AuthService {
         byte[] bytes=new byte[32];
         random.nextBytes(bytes);
         String refresh=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        db.sql("insert into sessions values(?,?,?,now()+interval '14 days')").params(sid,a.id,hash(refresh)).update();
+        db.sql("""
+            insert into sessions(id,account_id,refresh_hash,expires_at)
+            select ?,id,?,case when evaluation_run is null then now()+interval '14 days'
+                               else created_at+interval '48 hours' end from accounts where id=?
+            """).params(sid,hash(refresh),a.id).update();
         Instant now=Instant.now();
         JwtClaimsSet claims=JwtClaimsSet.builder().issuer("tomato-live").subject(a.id.toString())
             .claim("scope",a.role.name()).claim("sid",sid.toString()).issuedAt(now).expiresAt(now.plusSeconds(900)).build();

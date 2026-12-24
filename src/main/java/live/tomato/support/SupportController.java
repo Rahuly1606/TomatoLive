@@ -28,12 +28,16 @@ class SupportController {
     private final HttpClient client;
     private final java.util.concurrent.atomic.AtomicLong resumeAt=new java.util.concurrent.atomic.AtomicLong();
     private static final List<String> NAMES=List.of("order_status","rider_status","rider_location","eta","delay","payment");
-    SupportController(TrackingService tracking,ObjectMapper json,HttpClient client,@Value("${OPENAI_API_KEY:}") String key,@Value("${OPENAI_MODEL:gpt-4.1-mini}") String model) {
+    private final ProviderBudget budget;
+    private final java.util.concurrent.Semaphore calls=new java.util.concurrent.Semaphore(8);
+    SupportController(TrackingService tracking,ObjectMapper json,HttpClient client,ProviderBudget budget,@Value("${OPENAI_API_KEY:}") String key,@Value("${OPENAI_MODEL:gpt-4.1-mini}") String model) {
+        this.budget=budget;
         this.tracking=tracking;this.json=json;this.client=client;this.key=key;this.model=model;
     }
     @PostMapping("/api/support/ask") Answer ask(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Question question) {
-        var facts=tracking.snapshot(Actor.from(jwt),question.order_id);
-        var selected=select(question.question);
+        Actor actor=Actor.from(jwt);
+        var facts=tracking.snapshot(actor,question.order_id);
+        var selected=select(actor.id(),question.question);
         boolean fallback=selected.reason()!=null;
         String tool=fallback?localLookup(question.question):selected.tool();
         String eta=facts.eta_minutes()==null?"The ETA is unavailable.":"The straight-line travel estimate including handling time is "+facts.eta_minutes()+" minutes.";
@@ -69,10 +73,29 @@ class SupportController {
             default -> "General order progress, pickup and delivery stage. For rider acceptance use rider_status.";
         };
     }
-    private Selection select(String question) {
+    // Providers receive only words from this fixed vocabulary. Addresses, IDs,
+    // names and other free text stay out of the outbound message.
+    private static final Set<String> INTENT_WORDS=Set.of("where","when","why","how","much","long","time","remains",
+        "remaining","minutes","until","arrival","arrive","eta","delivery","delivered","order","stage","status",
+        "progress","late","delay","delayed","rider","driver","assigned","accepted","online","offline","location",
+        "now","payment","paid","succeeded","failed","received","pickup","picked","up","restaurant","ready");
+    static String intent(String question) {
+        return Arrays.stream(question.toLowerCase(Locale.ROOT).split("[^a-z]+"))
+            .filter(INTENT_WORDS::contains).distinct().collect(java.util.stream.Collectors.joining(" "));
+    }
+    private Selection select(UUID customer,String question) {
         boolean groq=!groqKey.isBlank();
         if(!groq && key.isBlank()) return Selection.local("not_configured");
         if(System.currentTimeMillis()<resumeAt.get()) return Selection.local("rate_limited");
+        String keywords=intent(question);
+        if(keywords.isEmpty()) return Selection.local("no_valid_tool");
+        if(!calls.tryAcquire()) return Selection.local("rate_limited");
+        try {
+            if(!budget.reserve(customer)) return Selection.local("rate_limited");
+            return requestTool(groq,keywords);
+        } finally { calls.release(); }
+    }
+    private Selection requestTool(boolean groq,String question) {
         String credential=(groq?groqKey:key).strip().replaceFirst("^Bearer\\s+","").strip();
         if(credential.length()>1 && ((credential.startsWith("\"") && credential.endsWith("\"")) ||
                 (credential.startsWith("'") && credential.endsWith("'"))))

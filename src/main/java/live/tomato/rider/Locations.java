@@ -13,6 +13,24 @@ public class Locations {
     public record Ping(@NotNull @DecimalMin("-85") @DecimalMax("85") Double latitude,
         @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude,@NotNull Instant timestamp) {}
     private static final String GEO="tomato:riders";
+    // Also sweep legacy GEO entries and regions where nobody is searching.
+    // The existence check and removal run atomically with respect to UPDATE.
+    private static final DefaultRedisScript<Long> SWEEP=new DefaultRedisScript<>("""
+        local page=redis.call('ZSCAN',KEYS[1],redis.call('GET',KEYS[2]) or '0','COUNT',256)
+        local removed=0
+        for i=1,#page[2],2 do
+          local id=page[2][i]
+          if redis.call('EXISTS','location:'..id)==0 then
+            removed=removed+redis.call('ZREM',KEYS[1],id)
+          end
+        end
+        redis.call('SET',KEYS[2],page[1],'EX',3600)
+        return removed
+        """,Long.class);
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=5000,initialDelay=5000)
+    public void sweepStaleLocations() {
+        redis.execute(SWEEP,List.of(GEO,"tomato:geo-sweep"));
+    }
     private static final DefaultRedisScript<Long> UPDATE=new DefaultRedisScript<>("""
         local old=redis.call('HGET',KEYS[2],'time')
         if old and tonumber(old)>=tonumber(ARGV[4]) then return 0 end

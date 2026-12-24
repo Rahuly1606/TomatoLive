@@ -575,7 +575,9 @@ class PlatformTest {
     @Test void concurrentAcceptancesShareOneOrderedRouteVisibleOnlyToItsRider() throws Exception {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
         db.sql("insert into restaurants values(?,'Route',32,40,true)").param(shop).update();
-        var session=auth.createEvaluationSession(live.tomato.auth.Account.Role.RIDER);
+        UUID run=UUID.randomUUID();
+        db.sql("update accounts set evaluation_run=? where id in (?,?)").params(run,shop,customer).update();
+        var session=auth.createEvaluationSession(live.tomato.auth.Account.Role.RIDER,run);
         UUID rider=session.id();
         db.sql("insert into riders(id,available,capacity) values(?,true,2)").param(rider).update();
         locations.update(rider,new live.tomato.rider.Locations.Ping(32.0,40.0,java.time.Instant.now()));
@@ -943,6 +945,109 @@ class PlatformTest {
         headers.setBearerAuth(customer.token());
         var result=http.postForObject("/api/eval/report",new HttpEntity<>(Map.of("orders",ids),headers),tools.jackson.databind.JsonNode.class);
         assertThat(result.path("capacity_violations").asInt(-1)).isZero();
+    }
+
+    @Test void evaluationBatchesIsolateReportsMenusCheckoutAndDispatch() {
+        var spec=Map.of("riders",1,"customers",2,"restaurants",1,"rider_capacity",1,"near",Map.of("lat",62.0,"lng",40.0));
+        var first=http.postForObject("/api/eval/actors",spec,tools.jackson.databind.JsonNode.class);
+        var second=http.postForObject("/api/eval/actors",spec,tools.jackson.databind.JsonNode.class);
+        var customer=first.at("/customers/0");
+        var shop=first.at("/restaurants/0");
+        var otherShop=second.at("/restaurants/0");
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(customer.path("token").asText());
+        var restaurants=http.exchange("/api/restaurants",HttpMethod.GET,new HttpEntity<>(headers),String.class);
+        assertThat(restaurants.getBody()).contains(shop.path("id").asText()).doesNotContain(otherShop.path("id").asText());
+        assertThat(http.exchange("/api/restaurants/"+otherShop.path("id").asText()+"/menu",HttpMethod.GET,
+            new HttpEntity<>(headers),String.class).getBody()).isEqualTo("[]");
+        var actor=new live.tomato.common.Actor(UUID.fromString(customer.path("id").asText()),"CUSTOMER");
+        var cart=new live.tomato.order.OrderService.Create(UUID.fromString(otherShop.path("id").asText()),
+            new live.tomato.restaurant.CatalogController.Place("Test",62.0,40.0),
+            List.of(new live.tomato.order.OrderService.Line(UUID.fromString(otherShop.path("item_id").asText()),1)));
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->orders.create(actor,"mixed",cart)).hasMessageContaining("409");
+        UUID local=fixtureReady(UUID.fromString(shop.path("id").asText()),UUID.fromString(first.at("/customers/1/id").asText()));
+        UUID foreign=fixtureReady(UUID.fromString(otherShop.path("id").asText()),UUID.fromString(second.at("/customers/0/id").asText()));
+        assertThat(http.postForEntity("/api/eval/report",new HttpEntity<>(Map.of("orders",List.of(local)),headers),String.class)
+            .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(http.postForEntity("/api/eval/report",new HttpEntity<>(Map.of("orders",List.of(local,foreign)),headers),String.class)
+            .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        UUID rider=UUID.fromString(first.at("/riders/0/id").asText());
+        db.sql("update riders set available=false where id=?").param(rider).update();
+        dispatch.search(local);
+        assertThat(dispatch.pending(UUID.fromString(second.at("/riders/0/id").asText()))).isEmpty();
+        assertThat(db.sql("select reason from dispatch_attempts where order_id=?").param(local).query(String.class).single())
+            .isEqualTo("NO_ELIGIBLE_RIDER");
+        var rotated=auth.refresh(customer.path("refresh_token").asText());
+        assertThat(decoder.decode(rotated.token()).getSubject()).isEqualTo(actor.id().toString());
+        db.sql("update accounts set created_at=now()-interval '49 hours' where id=?").param(actor.id()).update();
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->auth.refresh(rotated.refresh_token())).hasMessageContaining("401");
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->decoder.decode(rotated.token()))
+            .isInstanceOf(org.springframework.security.oauth2.jwt.JwtException.class);
+    }
+
+    @Test void webhookLimitCoversDeclaredAndChunkedBodies() throws Exception {
+        var uri=java.net.URI.create(http.getRootUri()+"/api/payments/webhook");
+        try(var client=java.net.http.HttpClient.newHttpClient()) {
+            byte[] large=new byte[128*1024+1];
+            for(var body:List.of(java.net.http.HttpRequest.BodyPublishers.ofByteArray(large),
+                    java.net.http.HttpRequest.BodyPublishers.ofInputStream(()->new java.io.ByteArrayInputStream(large)))) {
+                var req=java.net.http.HttpRequest.newBuilder(uri).header("X-Signature","invalid")
+                    .header("Content-Type","application/json").POST(body).build();
+                var res=client.send(req,java.net.http.HttpResponse.BodyHandlers.ofString());
+                assertThat(res.statusCode()).isEqualTo(413);
+                assertThat(res.body()).contains("128 KiB","/api/payments/webhook");
+            }
+        }
+    }
+
+    @Test void replayFingerprintsKeepLegacyRetriesAndHideRawData(@Autowired tools.jackson.databind.ObjectMapper json) throws Exception {
+        UUID shop=fixtureAccount("RESTAURANT"),item=UUID.randomUUID();
+        db.sql("insert into restaurants values(?,'Shop',63,40,true)").param(shop).update();
+        db.sql("insert into menu_items values(?,?,'Meal',234)").params(item,shop).update();
+        var actor=new live.tomato.common.Actor(fixtureAccount("CUSTOMER"),"CUSTOMER");
+        var cart=new live.tomato.order.OrderService.Create(shop,new live.tomato.restaurant.CatalogController.Place("Private destination",63.0,40.0),
+            List.of(new live.tomato.order.OrderService.Line(item,1)));
+        var placed=orders.create(actor,"privacy",cart);
+        assertThat(db.sql("select payload from order_keys where order_id=?").param(placed.id()).query(String.class).single())
+            .doesNotContain("Private destination").hasSize(66);
+        db.sql("update order_keys set payload=? where order_id=?").params(json.writeValueAsString(cart),placed.id()).update();
+        assertThat(orders.create(actor,"privacy",cart)).isEqualTo(placed);
+        String event=json.writeValueAsString(Map.of("id",UUID.randomUUID(),"type","payment.succeeded",
+            "data",Map.of("order_id",placed.id(),"amount",placed.total(),"memo","Private memo")));
+        var headers=new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.add("X-Signature",signature(event));
+        assertThat(http.postForEntity("/api/payments/webhook",new HttpEntity<>(event.getBytes(),headers),String.class)
+            .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(db.sql("select payload::text from webhook_events where order_id=?").param(placed.id()).query(String.class).single())
+            .doesNotContain("Private memo").hasSize(66);
+        String changed=event.replace("Private memo","Other memo");
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->payments.receive(signature(changed),changed.getBytes())).hasMessageContaining("409");
+        db.sql("update webhook_events set payload=?::jsonb where order_id=?").params(event,placed.id()).update();
+        payments.receive(signature(event),event.getBytes());
+    }
+
+    @Test void inactiveGeoRegionsAreSweptWithoutRemovingFreshPositions(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        UUID stale=fixtureRider(true,67),fresh=fixtureRider(true,67);
+        cache.delete("location:"+stale);
+        locations.sweepStaleLocations();
+        assertThat(cache.opsForZSet().score("tomato:riders",stale.toString())).isNull();
+        assertThat(cache.opsForZSet().score("tomato:riders",fresh.toString())).isNotNull();
+    }
+
+    @Test void loginRejectsOverlongUtf8Password() {
+        var login=Map.of("email","example@example.test","password","é".repeat(37));
+        assertThat(http.postForEntity("/api/auth/login",login,String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test void webhookQuotaIsIndependentOfGeneralTraffic(@Autowired org.springframework.data.redis.core.StringRedisTemplate cache) {
+        String key="limit:webhook:127.0.0.1";
+        cache.opsForValue().set(key,"1200",Duration.ofSeconds(60));
+        try {
+            var response=http.postForEntity("/api/payments/webhook",Map.of(),tools.jackson.databind.JsonNode.class);
+            assertRetry(response,HttpStatus.TOO_MANY_REQUESTS,"60","/api/payments/webhook");
+            assertThat(http.getForEntity("/api/me",String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        } finally { cache.delete(key); }
     }
 
     UUID fixtureRider(boolean available,double lat) {

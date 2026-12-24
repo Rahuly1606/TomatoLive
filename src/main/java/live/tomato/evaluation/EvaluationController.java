@@ -5,12 +5,18 @@ import java.util.concurrent.ThreadLocalRandom;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import live.tomato.auth.*;
+import live.tomato.common.Actor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
 import live.tomato.rider.Locations;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
+@org.springframework.context.annotation.Profile("!production")
 @ConditionalOnProperty(name="tomato.eval-enabled",havingValue="true")
 class EvaluationController {
     record Center(@DecimalMin("-84") @DecimalMax("84") double lat,@DecimalMin("-179") @DecimalMax("179") double lng) {}
@@ -24,11 +30,12 @@ class EvaluationController {
     @PostMapping("/api/eval/actors") public Map<String,Object> create(@Valid @RequestBody Actors input) {
         Map<String,Object> result=new LinkedHashMap<>();
         List<UUID> riders=new ArrayList<>();
+        UUID run=UUID.randomUUID();
         for(var role:List.of(Account.Role.RESTAURANT,Account.Role.CUSTOMER,Account.Role.RIDER)) {
             int count=switch(role) { case RESTAURANT->input.restaurants; case CUSTOMER->input.customers; default->input.riders; };
             List<Map<String,Object>> actors=new ArrayList<>();
             for(int i=0;i<count;i++) {
-                var account=auth.createEvaluationSession(role);
+                var account=auth.createEvaluationSession(role,run);
                 var actor=new LinkedHashMap<String,Object>();
                 actor.put("id",account.id());actor.put("token",account.token());
                 actor.put("refresh_token",account.refresh_token());
@@ -52,7 +59,16 @@ class EvaluationController {
     }
     private double offset() { return ThreadLocalRandom.current().nextDouble(-0.015,0.015); }
     record Report(@NotEmpty @Size(max=1000) List<@NotNull UUID> orders) {}
-    @PostMapping("/api/eval/report") Map<String,Object> report(@Valid @RequestBody Report report) {
+    @PostMapping("/api/eval/report") Map<String,Object> report(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody Report report) {
+        Actor caller=Actor.from(jwt);
+        caller.require("CUSTOMER");
+        var ids=new HashSet<>(report.orders);
+        int visible=db.sql("""
+            select count(*) from orders o join accounts owner on owner.id=o.customer_id
+            join accounts caller on caller.id=:caller
+            where o.id in (:ids) and (owner.id=caller.id or owner.evaluation_run=caller.evaluation_run)
+            """).param("caller",caller.id()).param("ids",ids).query(Integer.class).single();
+        if(visible!=ids.size()) throw new ResponseStatusException(NOT_FOUND,"Unknown order");
         return db.sql("""
             with selected as (select * from assignments where order_id in (:ids)),
             legacy as (

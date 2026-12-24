@@ -99,6 +99,7 @@ public class DispatchService {
                     join riders r on r.id=c.id join accounts a on a.id=r.id
                     left join reserved f on f.rider_id=r.id
                     where r.available and a.enabled and r.active<r.capacity
+                      and a.evaluation_run is not distinct from (select evaluation_run from accounts where id=?)
                 ), pressure as (
                     select count(*)>greatest(1,coalesce((select sum(slots) from supply where slots>0),0)) surge
                     from orders o where o.restaurant_id=? and o.status='READY'
@@ -114,7 +115,7 @@ public class DispatchService {
                     limit 1 for update of r skip locked
                 ) rider from pressure p
                 """).params(ranked.ids(),ranked.distances(),
-                    o.get("restaurant_id"),order).query().singleRow();
+                    o.get("restaurant_id"),o.get("restaurant_id"),order).query().singleRow();
     }
     private boolean offer(UUID order,UUID rider,boolean surge) {
         // Recheck after acquiring the rider lock in case another search just committed.

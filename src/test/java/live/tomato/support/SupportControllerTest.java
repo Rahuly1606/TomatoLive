@@ -14,7 +14,9 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 class SupportControllerTest {
     final HttpClient client=mock(HttpClient.class);
     final TrackingService tracking=mock(TrackingService.class);
-    final SupportController support=new SupportController(tracking,new ObjectMapper(),client,"local-test","test-model");
+    final ProviderBudget budget=mock(ProviderBudget.class);
+    final SupportController support=new SupportController(tracking,new ObjectMapper(),client,budget,"local-test","test-model");
+    @org.junit.jupiter.api.BeforeEach void allowCalls() { when(budget.reserve(customer)).thenReturn(true); }
     final UUID customer=UUID.randomUUID(), order=UUID.randomUUID();
     final Jwt jwt=Jwt.withTokenValue("test").header("alg","HS256").subject(customer.toString()).claim("scope","CUSTOMER").build();
     final SupportController.Question question=new SupportController.Question(order,"How much time remains?");
@@ -36,6 +38,21 @@ class SupportControllerTest {
         assertThat(answer.tool()).isEqualTo("eta");
         assertThat(answer.answer()).contains("12 minutes").doesNotContain("999");
     }
+    @Test void providerOnlyReceivesIntentVocabulary() {
+        assertThat(SupportController.intent("Where is my rider? Alex 123 Example Lane, alex@example.test "+order))
+            .isEqualTo("where rider");
+        snapshot(12);
+        assertThat(support.ask(jwt,new SupportController.Question(order,"123 Example Lane")).fallback()).isTrue();
+        verifyNoInteractions(client);
+    }
+    @Test void exhaustedBudgetFallsBackWithoutProviderCall() {
+        snapshot(10);
+        when(budget.reserve(customer)).thenReturn(false);
+        var result=support.ask(jwt,question);
+        assertThat(result.fallback_reason()).isEqualTo("rate_limited");
+        assertThat(result.answer()).contains("10 minutes");
+        verifyNoInteractions(client);
+    }
     @Test void groqSelectsOnlyAllowedToolsAndNeverSuppliesFacts() throws Exception {
         support.groqKey="test";
         snapshot(12);
@@ -52,7 +69,7 @@ class SupportControllerTest {
     }
     @Test void missingProviderStillAnswersPaymentFromAuthorizedFacts() {
         snapshot(12);
-        var local=new SupportController(tracking,new ObjectMapper(),client,"","test-model");
+        var local=new SupportController(tracking,new ObjectMapper(),client,budget,"","test-model");
         var answer=local.ask(jwt,new SupportController.Question(order,"Was my payment received?"));
         assertThat(answer.provider()).isEqualTo("local");
         assertThat(answer.fallback()).isTrue();

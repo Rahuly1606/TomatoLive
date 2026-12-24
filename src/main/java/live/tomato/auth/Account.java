@@ -11,6 +11,7 @@ public class Account {
     String name;
     @Column(name="password_hash") String passwordHash;
     @Enumerated(EnumType.STRING) Role role;
+    @Column(name="evaluation_run",updatable=false) UUID evaluationRun;
     boolean enabled;
     protected Account() {}
     Account(String email, String name, String hash, Role role) {
