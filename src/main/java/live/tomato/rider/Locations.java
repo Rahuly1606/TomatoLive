@@ -67,7 +67,15 @@ public class Locations {
             Instant.ofEpochMilli(Long.parseLong(data.get("time").toString()))));
     }
     private static final DefaultRedisScript<List> NEARBY=new DefaultRedisScript<>("""
-        local ranked=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',ARGV[3],'km','ASC','WITHDIST')
+        local args={'FROMLONLAT',ARGV[1],ARGV[2],'BYRADIUS',ARGV[3],'km','ASC','WITHDIST'}
+        local limit=tonumber(ARGV[4])
+        if limit>0 then
+          table.insert(args,'COUNT')
+          table.insert(args,limit+1)
+        end
+        local ranked=redis.call('GEOSEARCH',KEYS[1],unpack(args))
+        local truncated=limit>0 and #ranked>limit
+        if truncated then table.remove(ranked) end
         local ids,distances,stale={},{},{}
         for _,entry in ipairs(ranked) do
           local id=entry[1]
@@ -83,18 +91,22 @@ public class Locations {
           end
         end
         if #stale>0 then redis.call('ZREM',KEYS[1],unpack(stale)) end
-        return {table.concat(ids,','),table.concat(distances,',')}
+        return {table.concat(ids,','),table.concat(distances,','),truncated and '1' or '0'}
         """,List.class);
     public List<String> nearby(double lat,double lng) {
         String ids=ranked(lat,lng).ids();
         return ids.isEmpty()?List.of():List.of(ids.split(","));
     }
     // Return two aligned columns for the PostgreSQL unnest query in distance order.
-    public record Ranked(String ids,String distances) {}
+    public record Ranked(String ids,String distances,boolean truncated) {}
+    public Ranked nearest(double lat,double lng) { return ranked(lat,lng,64); }
     public Ranked ranked(double lat,double lng) {
-        List<?> columns=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm));
-        if(columns==null || columns.isEmpty()) return new Ranked("","");
-        return new Ranked(columns.get(0).toString(),columns.get(1).toString());
+        return ranked(lat,lng,0);
+    }
+    private Ranked ranked(double lat,double lng,int limit) {
+        List<?> columns=redis.execute(NEARBY,List.of(GEO),Double.toString(lng),Double.toString(lat),Double.toString(radiusKm),Integer.toString(limit));
+        if(columns==null || columns.isEmpty()) return new Ranked("","",false);
+        return new Ranked(columns.get(0).toString(),columns.get(1).toString(),"1".equals(columns.get(2)));
     }
     public record Candidate(String id,String distanceKm) {}
     public List<Candidate> candidates(double lat,double lng) {

@@ -134,11 +134,23 @@ public class OrderService {
         return result;
     }
     public List<Map<String,Object>> list(Actor a,int page,String status) {
-        return db.sql("""
-            select o.id,o.status,o.total,o.created_at from orders o left join assignments d on d.order_id=o.id
-            where (customer_id=? or restaurant_id=? or rider_id=? or ?='ADMIN') and (?='' or o.status=? or (?='ACTIVE' and o.status not in ('CANCELLED','DELIVERED')))
-            order by o.created_at desc,o.id limit 100 offset ?
-            """).params(a.id(),a.id(),a.id(),a.role(),status,status,status,Math.max(0L,page)*100).query().listOfRows();
+        // Each authenticated account has one role. Avoid a cross-table OR and an
+        // assignment join on every page for customers, restaurants and admins.
+        String scope=switch(a.role()) {
+            case "CUSTOMER" -> "where o.customer_id=:actor";
+            case "RESTAURANT" -> "where o.restaurant_id=:actor";
+            case "RIDER" -> "join assignments d on d.order_id=o.id where d.rider_id=:actor";
+            case "ADMIN" -> "where true";
+            default -> throw new ResponseStatusException(FORBIDDEN,"Unknown role");
+        };
+        String filter=switch(status) {
+            case "" -> "";
+            case "ACTIVE" -> " and o.status not in ('CANCELLED','DELIVERED')";
+            default -> " and o.status=:status";
+        };
+        return db.sql("select o.id,o.status,o.total,o.created_at from orders o "+scope+filter+
+            " order by o.created_at desc,o.id limit 100 offset :offset")
+            .param("actor",a.id()).param("status",status).param("offset",Math.max(0L,page)*100).query().listOfRows();
     }
 }
 

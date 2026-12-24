@@ -86,18 +86,28 @@ public class DispatchService {
             .param(order).update();
     }
     private Map<String,Object> selectRider(UUID order,Map<String,Object> o) {
-        var ranked=locations.ranked((double)o.get("pickup_lat"),(double)o.get("pickup_lng"));
+        double lat=(double)o.get("pickup_lat"),lng=(double)o.get("pickup_lng");
+        UUID shop=(UUID)o.get("restaurant_id");
+        var nearby=locations.nearest(lat,lng);
+        var choice=selectRider(order,shop,nearby);
+        // More supply can only lower pressure. Defer locking on possible surge until
+        // the full search, also used if the nearest group has no eligible rider.
+        if(nearby.truncated() && choice.get("rider")==null)
+            return selectRider(order,shop,locations.ranked(lat,lng));
+        return choice;
+    }
+    private Map<String,Object> selectRider(UUID order,UUID shop,Locations.Ranked ranked) {
         // Demand is restaurant-local. A pending offer already consumes a potential slot.
         return db.sql("""
-                with reserved as (
-                    select rider_id,count(*) slots from offers
-                    where status='PENDING' and expires_at>statement_timestamp() group by rider_id
-                ), supply as materialized (
-                    select r.id,c.distance,c.rank,r.capacity-r.active-coalesce(f.slots,0) slots
+                with supply as materialized (
+                    select r.id,c.distance,c.rank,r.capacity-r.active-f.slots slots
                     from unnest(string_to_array(?,',')::uuid[],string_to_array(?,',')::float8[])
                         with ordinality as c(id,distance,rank)
                     join riders r on r.id=c.id join accounts a on a.id=r.id
-                    left join reserved f on f.rider_id=r.id
+                    cross join lateral (
+                        select count(*) slots from offers
+                        where rider_id=r.id and status='PENDING' and expires_at>statement_timestamp()
+                    ) f
                     where r.available and a.enabled and r.active<r.capacity
                       and a.evaluation_run is not distinct from (select evaluation_run from accounts where id=?)
                 ), pressure as (
@@ -109,13 +119,13 @@ public class DispatchService {
                 )
                 select p.surge,exists(select 1 from supply where slots>0) has_slots,(
                     select r.id from supply s join riders r on r.id=s.id
-                    where s.slots>0 and r.available and r.active<r.capacity
+                    where (not ? or not p.surge) and s.slots>0 and r.available and r.active<r.capacity
                     and not exists(select 1 from offers where order_id=? and rider_id=r.id)
                     order by s.distance, case when p.surge then s.slots end desc,s.rank
                     limit 1 for update of r skip locked
                 ) rider from pressure p
                 """).params(ranked.ids(),ranked.distances(),
-                    o.get("restaurant_id"),o.get("restaurant_id"),order).query().singleRow();
+                    shop,shop,ranked.truncated(),order).query().singleRow();
     }
     private boolean offer(UUID order,UUID rider,boolean surge) {
         // Recheck after acquiring the rider lock in case another search just committed.
@@ -273,7 +283,7 @@ public class DispatchService {
     }
     public List<Map<String,Object>> pending(UUID rider) {
         return db.sql("""
-            select id offer_id,order_id,expires_at from offers where rider_id=? and status='PENDING' and expires_at>clock_timestamp()
+            select id offer_id,order_id,expires_at from offers where rider_id=? and status='PENDING' and expires_at>statement_timestamp()
             order by expires_at limit 100
             """).param(rider).query().listOfRows();
     }

@@ -363,6 +363,46 @@ class PlatformTest {
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3)).until(()->locations.latest(id).isEmpty());
         org.assertj.core.api.Assertions.assertThatThrownBy(()->locations.update(id,new live.tomato.rider.Locations.Ping(16.51,80.61,now.minusSeconds(70)))).hasMessageContaining("409");
     }
+    @Test void denseDispatchChecksBeyondTheNearestGroupForEligibilityAndSurge() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
+        db.sql("insert into restaurants values(?,'Test',70,40,true)").param(shop).update();
+        var close=new ArrayList<UUID>();
+        for(int i=1;i<=66;i++) close.add(fixtureRider(false,70+i*0.0001));
+        UUID far=fixtureRider(true,70.01);
+        var window=locations.nearest(70,40);
+        assertThat(window.truncated()).isTrue();
+        assertThat(window.ids().split(",")).hasSize(64).doesNotContain(far.toString());
+        assertThat(locations.nearby(70,40)).hasSize(67);
+        dispatch.search(fixtureReady(shop,customer));
+        assertThat(dispatch.pending(far)).hasSize(1);
+        db.sql("update riders set available=true where id in (:ids)").param("ids",close).update();
+        UUID first=fixtureReady(shop,customer);
+        for(int i=0;i<64;i++) fixtureReady(shop,customer);
+        dispatch.search(first);
+        assertThat(dispatch.pending(close.getFirst())).hasSize(1);
+        assertThat(db.sql("select surge from dispatch_attempts where order_id=?").param(first).query(Boolean.class).single()).isFalse();
+    }
+
+    @Test void scopedOrderPagesPreserveFiltersOrderingAndResponseFields() {
+        UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER"), rider=fixtureRider(false,73);
+        db.sql("insert into restaurants values(?,'Test',73,40,true)").param(shop).update();
+        UUID done=fixtureReady(shop,customer), active=fixtureReady(shop,customer), other=fixtureReady(shop,fixtureAccount("CUSTOMER"));
+        db.sql("update orders set status='DELIVERED',created_at=now()-interval '1 day' where id=?").param(done).update();
+        db.sql("insert into assignments(order_id,rider_id,completed_at) values(?,?,now())").params(done,rider).update();
+        var buyer=new live.tomato.common.Actor(customer,"CUSTOMER");
+        var rows=orders.list(buyer,-1,"");
+        assertThat(rows.getFirst()).containsOnlyKeys("id","status","total","created_at");
+        assertThat(rows).extracting(row->row.get("id")).containsExactly(active,done);
+        assertThat(orders.list(buyer,1,"")).isEmpty();
+        assertThat(orders.list(buyer,0,"ACTIVE")).extracting(row->row.get("id")).containsExactly(active);
+        assertThat(orders.list(new live.tomato.common.Actor(shop,"RESTAURANT"),0,"READY"))
+            .extracting(row->row.get("id")).containsExactlyInAnyOrder(active,other);
+        assertThat(orders.list(new live.tomato.common.Actor(rider,"RIDER"),0,""))
+            .extracting(row->row.get("id")).containsExactly(done);
+        assertThat(orders.list(new live.tomato.common.Actor(fixtureAccount("ADMIN"),"ADMIN"),0,"READY"))
+            .extracting(row->row.get("id")).contains(active,other);
+    }
+
     @Test void nearestEligibleRiderAndExpiryRedispatch() {
         UUID shop=fixtureAccount("RESTAURANT"), customer=fixtureAccount("CUSTOMER");
         db.sql("insert into restaurants values(?,'Test',40,40,true)").param(shop).update();

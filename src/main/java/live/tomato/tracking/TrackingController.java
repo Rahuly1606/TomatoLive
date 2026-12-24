@@ -21,9 +21,11 @@ class TrackingController {
     final JdbcClient db;
     final ObjectMapper json;
     final Semaphore slots=new Semaphore(2000);
+    private final StreamSamples samples;
 
     TrackingController(TrackingService tracking, JdbcClient db, ObjectMapper json) {
         this.tracking = tracking;
+        this.samples = new StreamSamples(tracking,System::nanoTime);
         this.db = db;
         this.json = json;
     }
@@ -50,12 +52,12 @@ class TrackingController {
             throw failure;
         }
         StreamingResponseBody body=out->{
-            try {
-                var current=first;
+            try(var sample=samples.subscribe(actor,id)) {
                 TrackingService.Snapshot previous=null;
                 for(int tick=0;tick<60 && java.time.Instant.now().isBefore(jwt.getExpiresAt());tick++) {
                     if(tick%5==0 && !db.sql("select exists(select 1 from sessions s join accounts a on a.id=s.account_id where s.id=? and a.enabled and s.expires_at>now())")
                         .param(UUID.fromString(jwt.getClaimAsString("sid"))).query(Boolean.class).single()) return;
+                    var current=tick==0?first:sample.read();
                     if(previous==null) event(response,out,"snapshot",current);
                     else {
                         if(!previous.status().equals(current.status())) event(response,out,"order_status",current);
@@ -71,14 +73,10 @@ class TrackingController {
                         response.flushBuffer();
                     }
                     previous=current;
-                    try {
-                        Thread.sleep(2000);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                    current=tracking.snapshot(actor,id);
+                    if(tick<59) Thread.sleep(2000);
                 }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } finally { release.run(); }
         };
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering","no").body(body);

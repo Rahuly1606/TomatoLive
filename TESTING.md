@@ -4,6 +4,8 @@ For the hosted service, start with `python simulator/review.py --live --check-on
 
 For timed dispatch, see the [latest measured build and full results](docs/render-dispatch.md). The older timing comparisons below are retained to show what changed.
 
+See the [Phase 4 benchmarks](docs/phase4-performance.md) for local dispatch, order listing and SSE measurements and reproduction steps.
+
 ## Customer smoke test
 
 Use this test to verify order creation without a payment secret. Save the example as `smoke.py` outside the repository and run it with Python 3.10+ and assertions enabled. Each invocation creates synthetic accounts and one unpaid order. For a check without writes, use the [public API checks](DEPLOYMENT.md#check-a-running-service).

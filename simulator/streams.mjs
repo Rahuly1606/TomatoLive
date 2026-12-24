@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
-const base = "http://127.0.0.1:8080/api";
+const port = Number(process.env.TOMATO_STREAM_PORT || 8080);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid local port");
+const base = "http://127.0.0.1:" + port + "/api";
 const target = Number(process.argv[2] || 2000);
 if (!Number.isInteger(target) || target < 1 || target > 2000) throw Error("Expected 1–2000 streams");
 const orders = [];

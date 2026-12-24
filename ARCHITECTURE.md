@@ -95,7 +95,7 @@ stateDiagram-v2
 
 ## Dispatch
 
-**Selection.** Redis GEO ranks riders within the configured pickup radius (15 km by default). The search excludes expired GPS records, unavailable riders, disabled accounts and riders already offered this order. Each active delivery and each unexpired pending offer uses one potential slot. Workers skip locked rider rows and recheck GPS and capacity after selection. If the first pass saw spare slots but could not create an offer, the worker refreshes the candidates once before scheduling a retry.
+**Selection.** Redis GEO ranks riders within the configured pickup radius (15 km by default). Dispatch starts with the nearest 64 entries and uses one extra result to detect truncation. If that group has no eligible rider or suggests surge, dispatch uses the full radius before deciding. Additional supply can only reduce pressure. PostgreSQL counts pending reservations per candidate using the existing rider and expiry index. The search excludes expired GPS records, unavailable riders, disabled accounts and riders already offered this order. Each active delivery and each unexpired pending offer uses one potential slot. Workers skip locked rider rows and recheck GPS and capacity after selection. If the first pass saw spare slots but could not create an offer, the worker refreshes the candidates once before scheduling a retry.
 
 **Surge.** Demand counts the restaurant’s READY orders without an assignment, pending offer or terminal failure. Surge begins when at least two orders are waiting and demand exceeds nearby supply. Distance remains the primary ranking criterion. During surge, equal distances favor the rider with more free slots. A failed search retries after 3 seconds during surge and 15 seconds otherwise.
 
@@ -153,7 +153,7 @@ stateDiagram-v2
 
 ## Tracking
 
-The order detail endpoint reads the order, payment, assignment, items and history in one read-only repeatable-read transaction. Customer ETA uses that same order and assignment after the transaction ends. GPS remains an independent Redis sample. Each SSE tick takes a new snapshot.
+The order detail endpoint reads the order, payment, assignment, items and history in one read-only repeatable-read transaction. Customer ETA uses that same order and assignment after the transaction ends. GPS remains an independent Redis sample. Each SSE connection gets its own fresh, authorized snapshot. On subsequent two-second ticks, streams on the same instance for the same customer and order can reuse a sample less than one second old. Each stream checks its own token and session and emits its own events. The final disconnect drops the sample.
 
 ```mermaid
 sequenceDiagram
