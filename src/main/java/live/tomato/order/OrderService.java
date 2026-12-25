@@ -30,7 +30,8 @@ public class OrderService {
     @Transactional
     public Created create(Actor a,String key,Create request) {
         a.require("CUSTOMER");
-        if(!key.matches("[A-Za-z0-9._:-]{1,128}")) throw new ResponseStatusException(BAD_REQUEST,"Invalid idempotency key");
+        if(!key.matches("[A-Za-z0-9._:-]{1,128}")) throw new ResponseStatusException(BAD_REQUEST,
+            "Idempotency-Key must contain 1 to 128 ASCII letters, digits, periods, underscores, colons or hyphens");
         UUID id=UUID.randomUUID();
         String payload=json.writeValueAsString(request);
         int inserted=db.sql("insert into order_keys values(?,?,replay_fingerprint(?::jsonb)::text,?) on conflict do nothing").params(a.id(),key,payload,id).update();

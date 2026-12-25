@@ -356,6 +356,12 @@ Admin closure reasons stay in the operations audit. Participants see "Closed by 
 
 ## API failures and tracing
 
+In Swagger, expand an operation to see its requirements. After **Execute**, read **Server response → Response body**. The examples under **Responses** describe possible outcomes.
+
+- Registration requires a valid email (up to 254 characters), a nonblank name (up to 100 characters), a password of 12–72 characters within 72 UTF-8 bytes, and one of `CUSTOMER`, `RESTAURANT` or `RIDER`. Public registration cannot create an admin.
+- A 400 response names the affected fields when available. For example, `items[0].quantity` refers to the first item in the order. Correct the indicated fields and retry. If the server cannot parse the JSON, check quotes, commas and field types.
+- A 401 can indicate invalid credentials or an expired token. For a 403, check the role and ownership of the requested resource. Avoid sharing passwords or tokens when reporting failures.
+
 Each application API response includes a server-generated `X-Request-ID`. Include it when reporting an incident and omit credentials, addresses and payment bodies. JSON failures use `timestamp`, `status`, `error`, `message` and `path`. Honor `Retry-After` on 429 and transient 503 responses. Before repeating a write, reconcile the previous outcome or use its original idempotency key. A stream that already sent headers may terminate on an error. Reconnect for a current snapshot.
 
 The OpenAPI document uses bearer authentication by default. Registration, login, refresh and enabled evaluation actor creation require no bearer token. Webhooks use the signed `X-Signature` header. Evaluation reports require authentication.

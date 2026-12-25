@@ -204,6 +204,63 @@ class PlatformTest {
         assertThat(unsupported.getBody().path("error").asText()).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
     }
 
+    private String badInput(String path,HttpMethod method,HttpHeaders headers,Object body) {
+        var response=http.exchange(path,method,new HttpEntity<>(body,headers),tools.jackson.databind.JsonNode.class);
+        assertThat(response.getStatusCode()).as(path).isEqualTo(HttpStatus.BAD_REQUEST);
+        var error=response.getBody();
+        assertThat(error.size()).isEqualTo(5);
+        assertThat(error.path("timestamp").asText()).isNotBlank();
+        assertThat(error.path("status").asInt()).isEqualTo(400);
+        assertThat(error.path("error").asText()).isEqualTo("BAD_REQUEST");
+        assertThat(error.path("path").asText()).isEqualTo(path.split("[?]")[0]);
+        return error.path("message").asText();
+    }
+
+    @Test void registrationErrorsExplainLimitsWithoutEchoingCredentials() {
+        var headers=new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String path="/api/auth/register";
+        var input=new HashMap<>(Map.of("email","demo@example.test","name","Demo","role","CUSTOMER","password","shortSecret"));
+        assertThat(badInput(path,HttpMethod.POST,headers,input))
+            .isEqualTo("password must contain between 12 and 72 characters");
+        input.put("name"," ");
+        input.put("email","not-an-email");
+        assertThat(badInput(path,HttpMethod.POST,headers,input)).contains("email","name is required","password")
+            .doesNotContain("shortSecret","not-an-email");
+        input.put("role","unknown-role");
+        assertThat(badInput(path,HttpMethod.POST,headers,input)).contains("role","CUSTOMER","RESTAURANT","RIDER")
+            .doesNotContain("unknown-role","shortSecret");
+        assertThat(badInput(path,HttpMethod.POST,headers,"{broken")).contains("JSON").doesNotContain("broken");
+    }
+
+    @Test void validationIdentifiesNestedFieldsHeadersAndParameterTypes() {
+        var token=auth.register(UUID.randomUUID()+"@example.test","Validation",UUID.randomUUID().toString(),
+            live.tomato.auth.Account.Role.CUSTOMER);
+        var headers=new HttpHeaders();
+        headers.setBearerAuth(token.token());
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        var cart=Map.of("restaurant_id",UUID.randomUUID(),"destination",Map.of("address","Test","latitude",90,"longitude",80),
+            "items",List.of(Map.of("item_id",UUID.randomUUID(),"quantity",0)));
+        assertThat(badInput("/api/orders",HttpMethod.POST,headers,cart)).contains("Idempotency-Key");
+        headers.set("Idempotency-Key","test-validation");
+        assertThat(badInput("/api/orders",HttpMethod.POST,headers,cart)).contains("destination.latitude","items[0].quantity");
+        assertThat(badInput("/api/orders",HttpMethod.POST,headers,Map.of("restaurant_id","bad-id")))
+            .contains("restaurant_id","UUID").doesNotContain("bad-id");
+        assertThat(badInput("/api/orders/not-a-uuid",HttpMethod.GET,headers,null)).contains("id","UUID");
+        assertThat(badInput("/api/orders?page=abc",HttpMethod.GET,headers,null)).contains("page","integer");
+        assertThat(badInput("/api/payments/webhook",HttpMethod.POST,headers,"{}")).contains("X-Signature");
+    }
+
+    @Test void signedWebhookExplainsInvalidFieldsOnlyAfterVerification() throws Exception {
+        var headers=new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String body="{\"id\":\"demo\",\"type\":\"payment.succeeded\",\"data\":{\"order_id\":\""+UUID.randomUUID()+"\",\"amount\":\"invalid\"}}";
+        headers.set("X-Signature",signature(body));
+        assertThat(badInput("/api/payments/webhook",HttpMethod.POST,headers,body)).contains("data.amount","integer");
+        assertThat(http.postForEntity("/api/payments/webhook",new HttpEntity<>(body+" ",headers),String.class)
+            .getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
     @Test void adminPagesBreakTimestampTiesById() {
         var headers=adminHeaders();
         UUID shop=fixtureAccount("RESTAURANT"),customer=fixtureAccount("CUSTOMER");
@@ -780,6 +837,17 @@ class PlatformTest {
         assertThat(document.at("/servers/0/url").asText()).isEqualTo("/");
         java.nio.file.Files.writeString(java.nio.file.Path.of("target","openapi.json"),document.toString());
         var paths=document.path("paths");
+        paths.forEach(path->path.forEach(operation->{
+            assertThat(operation.path("description").asText()).as(operation.path("operationId").asText()).isNotBlank();
+            operation.path("parameters").forEach(parameter->
+                assertThat(parameter.path("description").asText()).as(parameter.path("name").asText()).isNotBlank());
+        }));
+        assertThat(paths.path("/api/auth/register").at("/post/description").asText())
+            .contains("12–72","72 UTF-8 bytes","CUSTOMER","RESTAURANT","RIDER");
+        assertThat(document.at("/components/schemas/Registration/properties/role/enum").valueStream()
+            .map(v->v.asText()).toList()).containsExactly("CUSTOMER","RESTAURANT","RIDER");
+        assertThat(paths.path("/api/auth/register").at("/post/responses/400/content/application~1json/example/message").asText())
+            .contains("password","12","72");
         assertThat(document.at("/security/0").has("bearer")).isTrue();
         assertThat(document.at("/components/securitySchemes/webhookSignature/name").asText()).isEqualTo("X-Signature");
         for(String route:List.of("auth/register","auth/login","auth/refresh","eval/actors")) {

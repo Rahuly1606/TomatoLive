@@ -46,11 +46,15 @@ public class WebhookService {
         try {
             event=json.readTree(bytes);
             order=UUID.fromString(event.path("data").path("order_id").asText());
-        } catch(Exception e) { throw new ResponseStatusException(BAD_REQUEST,"Invalid payment event"); }
+        } catch(Exception e) { throw new ResponseStatusException(BAD_REQUEST,"Provide a JSON payment event with a valid data.order_id UUID"); }
         String id=event.path("id").asText(""),type=event.path("type").asText("");
         var amount=event.path("data").path("amount");
-        if(id.isBlank() || id.length()>150 || !amount.isIntegralNumber() || !amount.canConvertToLong() ||
-            !Set.of("payment.succeeded","payment.failed").contains(type)) throw new ResponseStatusException(BAD_REQUEST,"Invalid payment data");
+        if(id.isBlank() || id.length()>150)
+            throw new ResponseStatusException(BAD_REQUEST,"id must be a nonblank event ID of at most 150 characters");
+        if(!amount.isIntegralNumber() || !amount.canConvertToLong())
+            throw new ResponseStatusException(BAD_REQUEST,"data.amount must be a 64-bit integer in paise");
+        if(!Set.of("payment.succeeded","payment.failed").contains(type))
+            throw new ResponseStatusException(BAD_REQUEST,"type must be payment.succeeded or payment.failed");
         long total=db.sql("select total from orders where id=? for update").param(order).query(Long.class).optional()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"Unknown order"));
         if(total!=amount.longValue()) throw new ResponseStatusException(CONFLICT,"Payment amount mismatch");

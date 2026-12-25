@@ -13,7 +13,8 @@ class ProfileController {
     private final JdbcClient db;
     ProfileController(JdbcClient db) { this.db=db; }
     record Profile(UUID id,String email,String name,String role,String phone) {}
-    record Edit(@NotBlank @Size(max=100) String name,@Pattern(regexp="^(?:[+0-9 ()-]{6,24})?$") String phone) {}
+    record Edit(@NotBlank @Size(max=100) String name,
+                @Pattern(regexp="^(?:[+0-9 ()-]{6,24})?$",message="must be empty or contain 6 to 24 characters using digits, spaces, +, - or parentheses") String phone) {}
     @GetMapping Profile profile(@AuthenticationPrincipal Jwt jwt) {
         return db.sql("select id,email,name,role,phone from accounts where id=?").param(UUID.fromString(jwt.getSubject())).query(Profile.class).single();
     }

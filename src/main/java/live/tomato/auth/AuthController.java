@@ -11,7 +11,8 @@ class AuthController {
     private final AuthService auth;
     AuthController(AuthService auth) { this.auth=auth; }
     record Registration(@NotBlank @Email @Size(max=254) String email,@NotBlank @Size(max=100) String name,
-                        @NotBlank @Size(min=12,max=72) String password,@NotNull Account.Role role) {}
+                        @NotBlank @Size(min=12,max=72,message="must contain between {min} and {max} characters") String password,
+                        @NotNull Account.Role role) {}
     record Login(@NotBlank @Email @Size(max=254) String email,@NotBlank @Size(max=72) String password) {}
     record Refresh(@NotBlank @Size(max=100) String refresh_token) {}
     @PostMapping("/register") AuthService.Tokens register(@Valid @RequestBody Registration r) { return auth.register(r.email,r.name,r.password,r.role); }
