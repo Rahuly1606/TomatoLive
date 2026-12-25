@@ -777,6 +777,7 @@ class PlatformTest {
 
     @Test void openApiRetainsExistingOperationsAndRequiredHeaders() throws Exception {
         var document=http.getForObject("/v3/api-docs",tools.jackson.databind.JsonNode.class);
+        assertThat(document.at("/servers/0/url").asText()).isEqualTo("/");
         java.nio.file.Files.writeString(java.nio.file.Path.of("target","openapi.json"),document.toString());
         var paths=document.path("paths");
         assertThat(document.at("/security/0").has("bearer")).isTrue();

@@ -26,7 +26,9 @@ def check_public_api(base: str) -> None:
     with urlopen(base + "/docs", timeout=30) as response:
         check(b"Swagger UI" in response.read(), "public Swagger UI")
     with urlopen(base + "/v3/api-docs", timeout=30) as response:
-        paths = json.load(response)["paths"]
+        document = json.load(response)
+        check(document["servers"][0]["url"] == "/", "Swagger uses the current origin")
+        paths = document["paths"]
     required = {
         "post": ("eval/actors", "orders", "orders/{id}/status", "riders/{id}/location",
                  "riders/{id}/offers/{offerId}/accept", "payments/webhook", "support/ask"),

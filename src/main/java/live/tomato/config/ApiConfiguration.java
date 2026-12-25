@@ -1,6 +1,7 @@
 package live.tomato.config;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.media.*;
 import java.util.List;
 import io.swagger.v3.oas.models.security.*;
@@ -32,7 +33,9 @@ class ApiConfiguration implements org.springframework.web.servlet.config.annotat
     }
 
     @Bean OpenAPI api() {
-        return new OpenAPI().components(new Components().addSecuritySchemes("bearer",new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")))
+        // Resolve requests against the browser origin even when Render terminates TLS.
+        return new OpenAPI().addServersItem(new Server().url("/"))
+            .components(new Components().addSecuritySchemes("bearer",new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")))
             .addSecurityItem(new SecurityRequirement().addList("bearer"));
     }
     @Bean org.springdoc.core.customizers.OpenApiCustomizer contracts() {
