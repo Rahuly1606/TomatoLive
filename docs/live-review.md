@@ -1,6 +1,20 @@
-# Live API checks · 23 December 2026
+# Live API checks
 
 [Reviewer guide](../README.md) · [Four-order script](../simulator/review.py) · [Dispatch measurements](render-dispatch.md)
+
+## Swagger walkthrough · 25 December 2026
+
+Browser checks on Render revision `5df4d73` covered all 39 operations in Swagger. The 33 non-admin operations returned HTTP 200 for valid requests. The six admin operations returned HTTP 403 with a customer token. These checks verify the live access boundary only. Use the [local administrator setup](../README.md#test-logins) for privileged actions.
+
+| Area | Observed behavior |
+|---|---|
+| Authentication and profile | Registration and login used HTTPS. Refresh rotated the token. After logout the same bearer token returned 401. Profile edits and address creation, listing, editing and deletion succeeded. |
+| Catalog and checkout | One evaluation batch contained a customer, a restaurant and two riders. Restaurant updates and menu creation succeeded. Repeating checkout with the same key returned the same order ID. |
+| Payment and support | Swagger accepted the signed mock webhook and its exact replay. Order details showed `SUCCEEDED`. Groq selected the payment tool without fallback. |
+| Dispatch | The first rider rejected the offer. The second accepted it and appeared in the order details. A single unbatched order returned an empty route. The evaluation report recorded one rejection and zero duplicate assignments, capacity violations or queue processing failures. |
+| Tracking and notifications | The restaurant marked its notification read. The customer stream returned a snapshot, order changes, rider location, ETA updates and `delivery_completed`. Swagger displayed the buffered response after delivery. |
+
+## Four-order simulation · 23 December 2026
 
 The [four-order review](../README.md#terminal-or-ai-agent) ran against backend revision `a2eb3f8` on free Render. One rider with capacity two accepted the first pair of orders. The second pair became ready while both slots were occupied. A read-only PostgreSQL check matched the four synthetic order IDs to the payment, assignment and dispatch records.
 

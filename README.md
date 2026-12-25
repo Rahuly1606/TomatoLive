@@ -18,7 +18,7 @@ Tomato Live takes a food order from signed mock payment to delivery. When a rest
 | Exercise a customer flow without signing a payment | [Customer smoke test](TESTING.md#customer-smoke-test) | Python 3.10+ |
 | Verify payment, dispatch, capacity, batching and AI | [Four-order review](#terminal-or-ai-agent) | Python 3.10+ and the Round 2 mock signing secret |
 | Watch a rider move and the ETA change | [One-order tracking check](#tracking-and-support) | Python and the same mock secret |
-| Walk through the API by hand | [Generate test logins](#test-logins) → [place and deliver one order](#walk-through-one-order) | Swagger and [Postman](postman/TomatoLive.postman_collection.json) for signed payment |
+| Walk through the API by hand | [Generate test logins](#test-logins) → [place and deliver one order](#walk-through-one-order) | Swagger with Python 3.10+ or [Postman](postman/TomatoLive.postman_collection.json) for signing |
 | Run locally or inspect admin operations | [Local Docker setup](#local-demo) · [Docker-only option](#docker-only-commands) | Docker Compose and internet for the first build |
 | Review concurrency and throughput | [Race tests](TESTING.md#recovery-and-contract-checks) · [200-order simulator](#live-evaluation-batch) · [300-order trials](#load-test-results) | Saved results are available without running a load test |
 
@@ -140,6 +140,14 @@ Open **POST `/api/orders`**. Set **Idempotency-Key** to a fresh value for this p
 Save the order `id` and `total`. One evaluation lunch costs ₹120 plus ₹6 tax and ₹30 delivery. The response shows `PLACED` and **15600 paise**. Check `GET /api/orders/{id}` for `payment_status`. You can try tracking and support now, even without a signing secret.
 
 ### 2. Mock gateway confirms payment
+
+**Pay the order you created in Swagger.** Run this from the repository root in a terminal.
+
+```sh
+python simulator/sign_payment.py
+```
+
+Enter the order UUID, its integer `total` in paise and the mock signing secret for the current environment. The helper signs locally and sends no request. In **POST /api/payments/webhook → Try it out**, paste the first output line into the **X-Signature** header field and replace the entire request body with the second line. Keep the JSON on one line, leave the separate webhook authorization field empty and click **Execute**. Expect HTTP 200 with an empty body. If the signature expires, generate a fresh pair and replace both fields.
 
 For an automated example, the [Python simulator](simulator/run.py) signs and sends its own order. For the Swagger order, import the [Postman collection](postman/TomatoLive.postman_collection.json), set `base_url` to the server origin without `/docs`, and set private environment variables `order_id`, `total` and `webhook_secret`. Run **Pay order**. Use the authorized evaluation secret for Render or your local `PAYMENT_WEBHOOK_SECRET` for Compose. Keep the secret out of exported collections.
 
@@ -472,7 +480,7 @@ Inspect `reports/load-50000-*.json` for stage results and audit counters. A fail
 | Operations | Role-scoped history, notifications, admin endpoints and evaluation reports are implemented. No public admin credentials. |
 | 50,000 orders/day | [Short rate tests](#load-test-results) completed. Sustained live capacity over 24 hours remains unverified. |
 
-For earlier hosted checks, see the [historical feature review](docs/live-review.md).
+See the [live Swagger walkthrough and earlier simulation results](docs/live-review.md) for observed responses and the limits of the public admin checks.
 
 ## AI usage log
 

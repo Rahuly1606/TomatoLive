@@ -787,6 +787,13 @@ class PlatformTest {
             assertThat(security.isArray() && security.isEmpty()).as(route).isTrue();
         }
         assertThat(paths.path("/api/payments/webhook").at("/post/security/0").has("webhookSignature")).isTrue();
+        assertThat(paths.path("/api/payments/webhook").at("/post/description").asText())
+            .contains("`t=<seconds>,v1=<hex digest>`");
+        var demo=paths.path("/api/eval/actors").at("/post/requestBody/content/application~1json/example");
+        for(String role:List.of("customers","restaurants","riders")) assertThat(demo.path(role).asInt()).isOne();
+        assertThat(demo.path("rider_capacity").asInt()).isEqualTo(2);
+        assertThat(paths.path("/api/orders").at("/post/description").asText()).contains("Idempotency-Key");
+        assertThat(paths.path("/api/riders/{id}/location").at("/post/description").asText()).contains("timestamp");
         var webhook=paths.path("/api/payments/webhook").at("/post/requestBody/content")
             .path("application/json").path("schema");
         assertThat(webhook.path("type").asText()).isEqualTo("object");
@@ -854,6 +861,21 @@ class PlatformTest {
         return headers;
     }
     @Autowired org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder passwords;
+
+    @Test void adminStatsAndOperationalResourcesAreReadable() {
+        var request=new HttpEntity<>(adminHeaders());
+        var stats=http.exchange("/api/admin/stats",HttpMethod.GET,request,tools.jackson.databind.JsonNode.class);
+        assertThat(stats.getStatusCode()).isEqualTo(HttpStatus.OK);
+        for(String key:List.of("orders","assignments","expired","rejected","dispatch_backlog","capacity_violations"))
+            assertThat(stats.getBody().path(key).isNumber()).as(key).isTrue();
+        for(String resource:List.of("users","customers","restaurants","riders","orders","offers","pending-offers",
+                "expired-offers","active-deliveries","completed-deliveries","payment-reviews","payments",
+                "attempts","failed-jobs","deliveries","audit")) {
+            var page=http.exchange("/api/admin/"+resource,HttpMethod.GET,request,tools.jackson.databind.JsonNode.class);
+            assertThat(page.getStatusCode()).as(resource).isEqualTo(HttpStatus.OK);
+            assertThat(page.getBody().isArray()).as(resource).isTrue();
+        }
+    }
 
     @Test void disableProtectsOpenWork() {
         var admin=adminHeaders();
