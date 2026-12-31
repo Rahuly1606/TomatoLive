@@ -29,7 +29,7 @@ jobs:
           from urllib.request import urlopen
 
           ist = timezone(timedelta(hours=5, minutes=30))
-          base = "https://tomatolive-rahuly1606.onrender.com"
+          base = "https://tomatolive-rahuly1606-2hbd.onrender.com"
           def in_window(now):
               return date(2026, 12, 25) <= now.date() <= date(2027, 1, 31)
 
